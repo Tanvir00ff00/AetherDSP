@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -7,6 +8,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Optional: only requested if user turns on Live FFT Spectrum Visualizer -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Optional: enables Poweramp/Wavelet-style deep per-app session discovery via ADB/Shizuku -->
+    <uses-permission
+        android:name="android.permission.DUMP"
+        tools:ignore="ProtectedPermissions" />
 
     <application
         android:name=".AetherApp"
@@ -26,12 +33,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Register as an Android system audio effect control panel -->
+            <!-- Register as Android System Audio Effect Control Panel (Music, Movie, Game, Voice) -->
             <intent-filter>
                 <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.CATEGORY_CONTENT_MUSIC" />
+                <category android:name="android.intent.category.CATEGORY_CONTENT_MOVIE" />
+                <category android:name="android.intent.category.CATEGORY_CONTENT_GAME" />
+                <category android:name="android.intent.category.CATEGORY_CONTENT_VOICE" />
             </intent-filter>
+            <!-- Long-pressing the Quick Settings Tile opens AetherDSP -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <service
@@ -39,6 +56,24 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Android Quick Settings Panel Tile (top pull-down shade ON/OFF toggle) -->
+        <service
+            android:name=".engine.AetherTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_aether"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+            <meta-data
+                android:name="android.service.quicksettings.TILE_CATEGORY"
+                android:value="android.service.quicksettings.TILE_CATEGORY_UTILITIES" />
+        </service>
 
         <receiver
             android:name=".engine.AudioSessionReceiver"

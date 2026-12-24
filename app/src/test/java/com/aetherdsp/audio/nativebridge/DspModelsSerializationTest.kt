@@ -19,6 +19,13 @@ class DspModelsSerializationTest {
             name = "Sony WH-1000XM5",
             outputMode = OutputMode.BLUETOOTH,
             soundMode = SoundMode.CINEMA,
+            vocalFocusMode = VocalFocusMode.VOCAL_BOOST,
+            vocalLevelDb = 4.5f,
+            instrumentalLevelDb = -3.0f,
+            deHarshness = 0.4f,
+            nightMode = true,
+            studioMasterMode = true,
+            headphoneModelId = "sony_wh1000xm5",
             volumeBoostDb = 12.5f,
             volumeLeveler = true,
             reverbSpace = ReverbSpace.CONCERT_HALL,
@@ -37,6 +44,9 @@ class DspModelsSerializationTest {
         val encoded = json.encodeToString(original)
         assertTrue(encoded.contains("\"output_mode\":\"bluetooth\""))
         assertTrue(encoded.contains("\"sound_mode\":\"cinema\""))
+        assertTrue(encoded.contains("\"vocal_focus_mode\":\"vocal_boost\""))
+        assertTrue(encoded.contains("\"studio_master_mode\":true"))
+        assertTrue(encoded.contains("\"headphone_model_id\":\"sony_wh1000xm5\""))
         assertTrue(encoded.contains("\"reverb_space\":\"concert_hall\""))
         assertTrue(encoded.contains("\"filter_type\":\"low_shelf\""))
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,9 +19,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,6 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,8 +63,9 @@ import com.aetherdsp.audio.ui.components.outputModeIcon
 import com.aetherdsp.audio.ui.theme.AetherColors
 
 /**
- * Per-Device Auto-Switch Manager, Built-in Rust 64-bit Acoustic Test Lab,
- * System-Wide Engine Controls, and JSON Backup/Restore.
+ * Per-Device Auto-Switch Manager, Deep Android System Integration (Quick Settings Tile,
+ * Sound Settings, Low-Latency Buffer, Live FFT Visualizer, Optional DUMP Scanner),
+ * Built-in Rust 64-bit Acoustic Test Lab, and JSON Backup/Restore.
  */
 @Composable
 fun LabProfilesScreen(
@@ -70,6 +78,9 @@ fun LabProfilesScreen(
     onResetProfile: () -> Unit,
     onUpdateSettings: ((EngineSettings) -> EngineSettings) -> Unit,
     onReattachEngine: () -> Unit,
+    onRequestAddQuickTile: () -> Unit,
+    onOpenSystemSoundSettings: () -> Unit,
+    onToggleLiveSpectrum: (Boolean) -> Unit,
     onToggleTestLab: () -> Unit,
     onSelectTestSignal: (TestSignalType) -> Unit,
     onSetTestLabBypass: (Boolean) -> Unit,
@@ -78,17 +89,187 @@ fun LabProfilesScreen(
     onShowMessage: (String) -> Unit
 ) {
     var showBackupDialog by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val dumpAdbCmd = "adb shell pm grant com.aetherdsp.audio android.permission.DUMP"
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Per-Device Automatic Profile Switching
+        // 1. Deep Android OS Integration (Quick Settings Tile, Live Spectrum, Latency Buffer)
+        item {
+            SectionCard(
+                title = "Deep Android OS Integration",
+                subtitle = "Pin AetherDSP into your top Quick Settings Panel, tune response latency & live FFT spectrum"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onRequestAddQuickTile,
+                        colors = ButtonDefaults.buttonColors(containerColor = AetherColors.Cyan),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.15f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.AddToHomeScreen,
+                            contentDescription = null,
+                            tint = Color(0xFF041421),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "Add Quick Tile",
+                            color = Color(0xFF041421),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenSystemSoundSettings,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Phone Sound", fontSize = 11.5.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Text(
+                    text = "Live Audio Processing Buffer (Latency vs Precision)",
+                    color = AetherColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        5f to "5ms Ultra-Low",
+                        10f to "10ms Fast",
+                        20f to "20ms Studio"
+                    ).forEach { (ms, label) ->
+                        val selected = kotlin.math.abs(settings.frameDurationMs - ms) < 1f
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) AetherColors.Cyan.copy(alpha = 0.16f)
+                                    else AetherColors.SurfaceElevated
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) AetherColors.Cyan else AetherColors.Border,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    onUpdateSettings { it.copy(frameDurationMs = ms) }
+                                    onShowMessage("Audio buffer set to $label")
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) AetherColors.Cyan else AetherColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                SettingToggleRow(
+                    title = "Live 24-Band Audio Spectrum Visualizer",
+                    subtitle = "Draws real-time dancing FFT bars behind the EQ curve (uses Visualizer API)",
+                    checked = settings.liveSpectrumEnabled,
+                    accentColor = AetherColors.Violet,
+                    onCheckedChange = onToggleLiveSpectrum
+                )
+
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0D121B))
+                        .border(1.dp, AetherColors.Border, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (runtimeStatus.dumpPermissionGranted) {
+                                "ENHANCED SESSION SCANNER (DUMP): GRANTED ✓"
+                            } else {
+                                "ENHANCED SESSION SCANNER (OPTIONAL ADB/SHIZUKU)"
+                            },
+                            color = if (runtimeStatus.dumpPermissionGranted) AetherColors.Emerald else AetherColors.Amber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = if (runtimeStatus.dumpPermissionGranted) {
+                            "AetherDSP can detect & hook Chrome, TikTok, Instagram, and YouTube sessions automatically."
+                        } else {
+                            "Optional (same method as Poweramp EQ & Wavelet): grants direct session detection for apps like Chrome, TikTok & YouTube."
+                        },
+                        color = AetherColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    if (!runtimeStatus.dumpPermissionGranted) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AetherColors.SurfaceElevated)
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(dumpAdbCmd))
+                                    onShowMessage("ADB DUMP command copied to clipboard")
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = dumpAdbCmd,
+                                color = AetherColors.Cyan,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy command",
+                                tint = AetherColors.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Per-Device Automatic Profile Switching
         item {
             SectionCard(
                 title = "Output Mode & Per-Device Profiles",
-                subtitle = "AetherDSP saves separate custom sound tuning for Bluetooth, Wired, USB DAC & Speaker and switches automatically",
+                subtitle = "Separate saved tuning for Bluetooth, Wired, USB DAC & Speaker — switches automatically",
                 trailing = {
                     if (device.isManualOverride) {
                         TextButton(onClick = { onSelectManualMode(null) }) {
@@ -199,7 +380,7 @@ fun LabProfilesScreen(
             }
         }
 
-        // 2. Built-in Rust 64-Bit Acoustic Test Lab
+        // 3. Built-in Rust 64-Bit Acoustic Test Lab
         item {
             SectionCard(
                 title = "Rust 64-Bit Acoustic Test Lab",
@@ -301,7 +482,7 @@ fun LabProfilesScreen(
             }
         }
 
-        // 3. System-Wide Audio Engine Controls & Diagnostics
+        // 4. System-Wide Audio Engine Controls & Telemetry
         item {
             SectionCard(
                 title = "System-Wide Audio Engine",

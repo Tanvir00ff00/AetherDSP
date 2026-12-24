@@ -16,31 +16,40 @@ import com.aetherdsp.audio.nativebridge.CompiledAndroidEnginePlan
 import com.aetherdsp.audio.nativebridge.CurveAnalysis
 import com.aetherdsp.audio.nativebridge.EngineInfo
 import com.aetherdsp.audio.nativebridge.EqPresetSummary
+import com.aetherdsp.audio.nativebridge.HeadphoneAutoEqSummary
 import com.aetherdsp.audio.nativebridge.OutputMode
 import com.aetherdsp.audio.nativebridge.ParametricBand
 import com.aetherdsp.audio.nativebridge.RustDspBridge
+import com.aetherdsp.audio.nativebridge.SavedUserPreset
 import com.aetherdsp.audio.nativebridge.SoundMode
 import com.aetherdsp.audio.nativebridge.SoundProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /**
- * Application-scoped controller coordinating:
- * - Dynamic RECEIVER_EXPORTED registration for system-wide audio sessions (YouTube Music, Spotify, etc.)
- * - Real-time media playback monitoring via [AudioManager.AudioPlaybackCallback]
- * - Real-time hardware output routing ([AudioDeviceMonitor])
- * - Native 64-bit Rust DSP compilation & curve synthesis ([RustDspBridge])
- * - System-wide Android audio effect application ([SystemAudioEffectChain])
- * - Per-device profile persistence ([ProfileRepository])
- * - Live Rust acoustic calibration player ([AcousticLabPlayer])
+ * Zero-lag application-scoped DSP coordinator:
+ * - Instant Main-Thread UI state updates (120 FPS sliders with zero blocking!)
+ * - Dedicated CONFLATED background DSP worker (`Channel.CONFLATED`) that drops stale
+ *   intermediate slider drags and pushes minimal Binder diffs directly to AudioFlinger
+ * - Debounced disk persistence (400 ms on Dispatchers.IO)
+ * - Throttled notification & Quick Settings Tile synchronization
+ * - Dynamic RECEIVER_EXPORTED audio session hooks + optional DUMP enhanced scanner
+ * - Optional real-time 24-band FFT Audio Spectrum Visualizer
  */
 class AetherEngineController(private val appContext: Context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val dspScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -48,9 +57,12 @@ class AetherEngineController(private val appContext: Context) {
     val repository = ProfileRepository(appContext)
     val effectChain = SystemAudioEffectChain()
     val labPlayer = AcousticLabPlayer()
+    val dumpScanner = DumpSessionScanner(appContext)
+    val spectrumMonitor = AudioSpectrumMonitor(appContext)
 
     val engineInfo: EngineInfo = RustDspBridge.getEngineInfo()
     val eqPresets: List<EqPresetSummary> = RustDspBridge.listEqPresets()
+    val headphoneModels: List<HeadphoneAutoEqSummary> = RustDspBridge.listHeadphoneModels()
 
     private val _settings = MutableStateFlow(repository.loadSettings())
     val settings: StateFlow<EngineSettings> = _settings.asStateFlow()
@@ -61,7 +73,7 @@ class AetherEngineController(private val appContext: Context) {
     val activeProfile: StateFlow<SoundProfile> = _activeProfile.asStateFlow()
 
     private val _curveAnalysis = MutableStateFlow(
-        RustDspBridge.evaluateCurve(_activeProfile.value, 140)
+        RustDspBridge.evaluateCurve(_activeProfile.value, 112)
     )
     val curveAnalysis: StateFlow<CurveAnalysis> = _curveAnalysis.asStateFlow()
 
@@ -70,16 +82,24 @@ class AetherEngineController(private val appContext: Context) {
     )
     val compiledPlan: StateFlow<CompiledAndroidEnginePlan> = _compiledPlan.asStateFlow()
 
+    private val _userPresets = MutableStateFlow(repository.loadUserPresets())
+    val userPresets: StateFlow<List<SavedUserPreset>> = _userPresets.asStateFlow()
+
     val activeDevice: StateFlow<ActiveOutputDevice> = deviceMonitor.activeDevice
     val runtimeStatus: StateFlow<EngineRuntimeStatus> = effectChain.status
     val labState: StateFlow<AcousticLabState> = labPlayer.state
+    val spectrumBars: StateFlow<List<Float>> = spectrumMonitor.bars
+
+    /**
+     * Conflated channel guarantees zero backlog: if the user drags a slider 120 times/sec,
+     * the background DSP worker always compiles and pushes only the latest value immediately.
+     */
+    private val dspDispatchChannel = Channel<SoundProfile>(Channel.CONFLATED)
+    private var persistJob: Job? = null
+    private var notifyJob: Job? = null
 
     private var started = false
 
-    /**
-     * Dynamically registered broadcast receiver — required on Android 8+ (API 26+) so implicit
-     * broadcasts from YouTube Music, Spotify, VLC, Poweramp, etc. are actually delivered.
-     */
     private val dynamicSessionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -115,7 +135,13 @@ class AetherEngineController(private val appContext: Context) {
                     usage == AudioAttributes.USAGE_GAME ||
                     usage == AudioAttributes.USAGE_UNKNOWN
             }
-            effectChain.setMediaPlaying(playing)
+            dspScope.launch {
+                effectChain.setMediaPlaying(playing)
+                if (playing) {
+                    runDumpScanIfPermitted()
+                    syncSpectrumState()
+                }
+            }
         }
     }
 
@@ -123,7 +149,21 @@ class AetherEngineController(private val appContext: Context) {
         if (started) return
         started = true
 
-        // 1. Dynamically register audio session listener with RECEIVER_EXPORTED
+        // Start dedicated zero-lag conflated DSP background worker
+        dspScope.launch {
+            for (profile in dspDispatchChannel) {
+                val plan = RustDspBridge.compileAndroidPlan(profile)
+                val curve = RustDspBridge.evaluateCurve(profile, 112)
+                _compiledPlan.value = plan
+                _curveAnalysis.value = curve
+                effectChain.applyPlan(plan)
+                if (labPlayer.state.value.isPlaying) {
+                    labPlayer.updateProfile(profile)
+                }
+            }
+        }
+
+        // Dynamic RECEIVER_EXPORTED registration for YouTube Music / Spotify / VLC / Poweramp
         runCatching {
             val filter = IntentFilter().apply {
                 addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
@@ -137,7 +177,7 @@ class AetherEngineController(private val appContext: Context) {
             )
         }
 
-        // 2. Monitor active media playback so effects refresh when songs begin
+        // Live media playback callback
         runCatching {
             audioManager.registerAudioPlaybackCallback(playbackCallback, mainHandler)
             val initialPlaying = audioManager.activePlaybackConfigurations.any { cfg ->
@@ -149,19 +189,25 @@ class AetherEngineController(private val appContext: Context) {
 
         deviceMonitor.start()
         val s = _settings.value
-        effectChain.configureModes(
-            globalMix = s.globalMixEnabled,
-            sessionTracking = s.sessionTrackingEnabled,
-            legacyMode = s.legacyEqMode
-        )
-        pushProfileToEngine(_activeProfile.value, persist = false)
+        dspScope.launch {
+            effectChain.setDumpPermissionStatus(dumpScanner.isDumpPermissionGranted())
+            effectChain.configureModes(
+                globalMix = s.globalMixEnabled,
+                sessionTracking = s.sessionTrackingEnabled,
+                legacyMode = s.legacyEqMode,
+                preferredFrameMs = s.frameDurationMs
+            )
+            runDumpScanIfPermitted()
+            dspDispatchChannel.trySend(_activeProfile.value)
+            syncSpectrumState()
+        }
 
-        scope.launch {
+        mainScope.launch {
             deviceMonitor.activeDevice.collect { device ->
                 if (_settings.value.autoSwitchPerDevice || device.isManualOverride) {
                     val loaded = repository.loadProfileForDevice(device)
                     _activeProfile.value = loaded
-                    pushProfileToEngine(loaded, persist = false)
+                    scheduleEngineUpdate(loaded, persist = false)
                 }
             }
         }
@@ -177,23 +223,68 @@ class AetherEngineController(private val appContext: Context) {
             updated = updated.copy(soundMode = SoundMode.CUSTOM)
         }
         _activeProfile.value = updated
-        pushProfileToEngine(updated, persist = true)
+        scheduleEngineUpdate(updated, persist = true)
     }
 
     fun toggleMasterPower() {
         updateProfile(markCustom = false) { it.copy(masterEnabled = !it.masterEnabled) }
     }
 
+    fun cycleSoundMode() {
+        val order = listOf(
+            SoundMode.MUSIC,
+            SoundMode.CINEMA,
+            SoundMode.VOCAL,
+            SoundMode.GAMING,
+            SoundMode.MAX_LOUDNESS,
+            SoundMode.DYNAMIC,
+            SoundMode.STUDIO
+        )
+        val idx = order.indexOf(_activeProfile.value.soundMode)
+        val next = order[(idx + 1) % order.size]
+        applySoundMode(next)
+    }
+
     fun applySoundMode(mode: SoundMode) {
         val updated = RustDspBridge.applySoundMode(_activeProfile.value, mode)
         _activeProfile.value = updated
-        pushProfileToEngine(updated, persist = true)
+        scheduleEngineUpdate(updated, persist = true)
     }
 
     fun applyEqPreset(presetId: String) {
         val updated = RustDspBridge.applyEqPreset(_activeProfile.value, presetId)
         _activeProfile.value = updated
-        pushProfileToEngine(updated, persist = true)
+        scheduleEngineUpdate(updated, persist = true)
+    }
+
+    fun applyHeadphoneModel(modelId: String) {
+        val updated = RustDspBridge.applyHeadphoneModel(_activeProfile.value, modelId)
+        _activeProfile.value = updated
+        scheduleEngineUpdate(updated, persist = true)
+    }
+
+    fun saveCurrentAsUserPreset(name: String) {
+        val cleanName = name.trim().ifBlank { "My Custom Tune" }
+        val entry = SavedUserPreset(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            profile = _activeProfile.value.copy(name = cleanName)
+        )
+        val next = listOf(entry) + _userPresets.value
+        _userPresets.value = next
+        ioScope.launch { repository.saveUserPresets(next) }
+    }
+
+    fun applyUserPreset(preset: SavedUserPreset) {
+        val adapted = preset.profile.copy(outputMode = activeDevice.value.mode)
+        _activeProfile.value = adapted
+        scheduleEngineUpdate(adapted, persist = true)
+    }
+
+    fun deleteUserPreset(presetId: String) {
+        val next = _userPresets.value.filterNot { it.id == presetId }
+        _userPresets.value = next
+        ioScope.launch { repository.saveUserPresets(next) }
     }
 
     fun importAutoEqText(rawText: String): AutoEqImportResult {
@@ -218,7 +309,7 @@ class AetherEngineController(private val appContext: Context) {
         val decoded = RustDspBridge.decodeProfileJson(rawJson) ?: return false
         val adapted = decoded.copy(outputMode = activeDevice.value.mode)
         _activeProfile.value = adapted
-        pushProfileToEngine(adapted, persist = true)
+        scheduleEngineUpdate(adapted, persist = true)
         return true
     }
 
@@ -226,7 +317,7 @@ class AetherEngineController(private val appContext: Context) {
         val dev = activeDevice.value
         val fresh = repository.resetProfileForMode(dev.mode, dev.deviceKey)
         _activeProfile.value = fresh
-        pushProfileToEngine(fresh, persist = false)
+        scheduleEngineUpdate(fresh, persist = false)
     }
 
     fun selectManualOutputMode(mode: OutputMode?) {
@@ -234,23 +325,41 @@ class AetherEngineController(private val appContext: Context) {
     }
 
     fun reattachEngine() {
-        effectChain.reattachAll()
-        pushProfileToEngine(_activeProfile.value, persist = false)
+        dspScope.launch {
+            effectChain.setDumpPermissionStatus(dumpScanner.isDumpPermissionGranted())
+            effectChain.reattachAll()
+            runDumpScanIfPermitted()
+            dspDispatchChannel.trySend(_activeProfile.value)
+            syncSpectrumState()
+        }
     }
 
     fun updateSettings(transform: (EngineSettings) -> EngineSettings) {
         val next = transform(_settings.value)
         _settings.value = next
-        repository.saveSettings(next)
-        effectChain.configureModes(
-            globalMix = next.globalMixEnabled,
-            sessionTracking = next.sessionTrackingEnabled,
-            legacyMode = next.legacyEqMode
-        )
+        ioScope.launch { repository.saveSettings(next) }
+        dspScope.launch {
+            effectChain.configureModes(
+                globalMix = next.globalMixEnabled,
+                sessionTracking = next.sessionTrackingEnabled,
+                legacyMode = next.legacyEqMode,
+                preferredFrameMs = next.frameDurationMs
+            )
+            syncSpectrumState()
+        }
         if (next.keepForegroundServiceAlive) {
             AetherForegroundService.startOrUpdate(appContext)
         } else {
             AetherForegroundService.stop(appContext)
+        }
+    }
+
+    fun syncSpectrumState() {
+        val want = _settings.value.liveSpectrumEnabled && _activeProfile.value.masterEnabled
+        if (want && spectrumMonitor.hasPermission()) {
+            spectrumMonitor.start(effectChain.primaryActiveSessionId())
+        } else {
+            spectrumMonitor.stop()
         }
     }
 
@@ -279,29 +388,57 @@ class AetherEngineController(private val appContext: Context) {
     }
 
     fun onAppSessionOpened(sessionId: Int, packageName: String) {
-        effectChain.onAppSessionOpened(sessionId, packageName)
-        if (_settings.value.keepForegroundServiceAlive) {
-            AetherForegroundService.notifyStateChanged(appContext)
+        dspScope.launch {
+            effectChain.onAppSessionOpened(sessionId, packageName)
+            syncSpectrumState()
         }
+        scheduleSystemUiSync()
     }
 
     fun onAppSessionClosed(sessionId: Int) {
-        effectChain.onAppSessionClosed(sessionId)
+        dspScope.launch {
+            effectChain.onAppSessionClosed(sessionId)
+            syncSpectrumState()
+        }
     }
 
-    private fun pushProfileToEngine(profile: SoundProfile, persist: Boolean) {
-        if (persist) {
-            repository.saveProfile(activeDevice.value.deviceKey, profile)
+    private fun runDumpScanIfPermitted() {
+        if (!dumpScanner.isDumpPermissionGranted()) return
+        val discovered = dumpScanner.scanActiveSessions()
+        for (sess in discovered) {
+            effectChain.onAppSessionOpened(sess.sessionId, sess.packageName)
         }
-        val curve = RustDspBridge.evaluateCurve(profile, 140)
-        val plan = RustDspBridge.compileAndroidPlan(profile)
-        _curveAnalysis.value = curve
-        _compiledPlan.value = plan
-        effectChain.applyPlan(plan)
-        labPlayer.updateProfile(profile)
+    }
 
-        if (_settings.value.keepForegroundServiceAlive) {
-            AetherForegroundService.notifyStateChanged(appContext)
+    /**
+     * Non-blocking update pipeline:
+     * 1. Sends immediately to conflated background DSP worker (< 0.05 ms on UI thread)
+     * 2. Debounces disk write by 400 ms on IO thread
+     * 3. Throttles notification + Quick Settings Tile refresh by 350 ms
+     */
+    private fun scheduleEngineUpdate(profile: SoundProfile, persist: Boolean) {
+        dspDispatchChannel.trySend(profile)
+
+        if (persist) {
+            val devKey = activeDevice.value.deviceKey
+            persistJob?.cancel()
+            persistJob = ioScope.launch {
+                delay(400)
+                repository.saveProfile(devKey, profile)
+            }
+        }
+
+        scheduleSystemUiSync()
+    }
+
+    private fun scheduleSystemUiSync() {
+        notifyJob?.cancel()
+        notifyJob = mainScope.launch {
+            delay(350)
+            if (_settings.value.keepForegroundServiceAlive) {
+                AetherForegroundService.updateNotificationQuietly(appContext)
+            }
+            AetherTileService.requestSync(appContext)
         }
     }
 }

@@ -141,7 +141,11 @@ fun StudioSlider(
         }
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { raw ->
+                val isBipolar = valueRange.start < -1f && valueRange.endInclusive > 1f
+                val snapped = if (isBipolar && kotlin.math.abs(raw) < 0.25f) 0f else raw
+                onValueChange(snapped)
+            },
             valueRange = valueRange,
             enabled = enabled,
             colors = SliderDefaults.colors(

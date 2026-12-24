@@ -1,12 +1,13 @@
 use crate::biquad::{cascade_magnitude_db, BiquadCoeffs};
 use crate::types::{
     CompiledAndroidEnginePlan, CompiledEqBand, CurveAnalysis, FilterType, FrequencyPoint,
-    MbcBandConfig, OutputMode, SoundProfile, GRAPHIC_EQ_FREQS, THIRTY_ONE_BAND_FREQS,
+    MbcBandConfig, OutputMode, SoundProfile, VocalFocusMode, GRAPHIC_EQ_FREQS,
+    THIRTY_ONE_BAND_FREQS,
 };
 
 const DESIGN_SAMPLE_RATE: f64 = 48_000.0;
 
-/// Builds the cascade of biquad filters for the Pre-EQ stage (Graphic + Parametric EQ).
+/// Builds the cascade of biquad filters for user EQ (Graphic + Parametric EQ).
 pub fn build_pre_eq_filters(profile: &SoundProfile, sample_rate: f64) -> Vec<BiquadCoeffs> {
     let mut filters = Vec::new();
 
@@ -35,10 +36,71 @@ pub fn build_pre_eq_filters(profile: &SoundProfile, sample_rate: f64) -> Vec<Biq
     filters
 }
 
-/// Builds the Post-EQ tonal shaping filters (Quick Tone Trio + Speaker Protection + Warmth tilt).
+/// Builds tonal, vocal/instrumental, de-harshness, warmth, and speaker-protection filters.
 pub fn build_post_eq_filters(profile: &SoundProfile, sample_rate: f64) -> Vec<BiquadCoeffs> {
     let mut filters = Vec::new();
 
+    // === Studio Master Reference Mode (True Original Sound / Anti-Fatigue Monitor) ===
+    // Removes consumer headphone mid-bass mud (210 Hz), smooths fatiguing ear-canal spikes
+    // (3.8 kHz & 6.8 kHz), recovers studio micro-detail air (13.5 kHz) and keeps deep bass tight.
+    if profile.studio_master_mode {
+        filters.push(BiquadCoeffs::design(
+            FilterType::LowShelf,
+            sample_rate,
+            58.0,
+            1.4,
+            0.71,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            210.0,
+            -2.8,
+            0.95,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            1400.0,
+            0.9,
+            1.1,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            3800.0,
+            -1.4,
+            1.6,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            6800.0,
+            -2.8,
+            2.0,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::HighShelf,
+            sample_rate,
+            13500.0,
+            2.1,
+            0.71,
+        ));
+
+        // Still respect speaker protection on phone speaker
+        if profile.speaker_protection && profile.output_mode == OutputMode::Speaker {
+            filters.push(BiquadCoeffs::design(
+                FilterType::HighPass,
+                sample_rate,
+                72.0,
+                0.0,
+                0.707,
+            ));
+        }
+        return filters;
+    }
+
+    // Quick Tone macro sliders
     if profile.deep_bass_db.abs() > 0.05 {
         filters.push(BiquadCoeffs::design(
             FilterType::LowShelf,
@@ -55,6 +117,102 @@ pub fn build_post_eq_filters(profile: &SoundProfile, sample_rate: f64) -> Vec<Bi
             sample_rate,
             2800.0,
             profile.vocal_clarity_db as f64,
+            0.9,
+        ));
+    }
+
+    // === Vocal vs Background Music / Instrumental Sculptor ===
+    let (mode_vocal_db, mode_inst_db) = match profile.vocal_focus_mode {
+        VocalFocusMode::Balanced => (0.0_f64, 0.0_f64),
+        VocalFocusMode::VocalBoost => (5.5, -2.5),
+        VocalFocusMode::VoiceOnly => (7.5, -10.0),
+        VocalFocusMode::InstrumentalFocus => (-5.0, 5.0),
+        VocalFocusMode::KaraokeCut => (-12.0, 4.5),
+    };
+
+    let vocal_db = (profile.vocal_level_db as f64 + mode_vocal_db).clamp(-18.0, 15.0);
+    let inst_db = (profile.instrumental_level_db as f64 + mode_inst_db).clamp(-18.0, 15.0);
+
+    if vocal_db.abs() > 0.05 {
+        // Core singing/speech formant presence (850 Hz body + 2.6 kHz articulation)
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            900.0,
+            vocal_db * 0.55,
+            0.95,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            2650.0,
+            vocal_db * 0.90,
+            0.85,
+        ));
+    }
+
+    if inst_db.abs() > 0.05 {
+        // Background instruments: drums/bass foundation (<180 Hz) & cymbals/synths (>6.5 kHz)
+        filters.push(BiquadCoeffs::design(
+            FilterType::LowShelf,
+            sample_rate,
+            165.0,
+            inst_db * 0.85,
+            0.71,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::HighShelf,
+            sample_rate,
+            6200.0,
+            inst_db * 0.78,
+            0.71,
+        ));
+    }
+
+    // In Voice-Only mode, roll off extreme sub-bass rumble cleanly
+    if profile.vocal_focus_mode == VocalFocusMode::VoiceOnly {
+        filters.push(BiquadCoeffs::design(
+            FilterType::HighPass,
+            sample_rate,
+            120.0,
+            0.0,
+            0.707,
+        ));
+    }
+
+    // De-Esser / Sibilance & Harshness Smoother (tames piercing 5.8-8.2 kHz ear fatigue)
+    if profile.de_harshness > 0.03 {
+        let d = profile.de_harshness.clamp(0.0, 1.0) as f64;
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            6400.0,
+            -d * 7.5,
+            1.8,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            3900.0,
+            -d * 2.5,
+            1.6,
+        ));
+    }
+
+    // Night / Cinema Whisper Mode: gently tames booming sub-bass & lifts quiet dialogue
+    if profile.night_mode {
+        filters.push(BiquadCoeffs::design(
+            FilterType::LowShelf,
+            sample_rate,
+            75.0,
+            -4.0,
+            0.71,
+        ));
+        filters.push(BiquadCoeffs::design(
+            FilterType::Peaking,
+            sample_rate,
+            2400.0,
+            3.5,
             0.9,
         ));
     }
@@ -90,7 +248,7 @@ pub fn build_post_eq_filters(profile: &SoundProfile, sample_rate: f64) -> Vec<Bi
         ));
     }
 
-    // Speaker protection high-pass: removes inaudible sub-65Hz excursion that causes speaker rattle
+    // Speaker protection high-pass: removes inaudible sub-72Hz excursion that causes speaker rattle
     if profile.speaker_protection && profile.output_mode == OutputMode::Speaker {
         filters.push(BiquadCoeffs::design(
             FilterType::HighPass,
@@ -155,17 +313,21 @@ pub fn evaluate_curve(profile: &SoundProfile, num_points: usize) -> CurveAnalysi
 }
 
 /// Compiles a full `SoundProfile` into an exact Android `DynamicsProcessing` + `AudioEffect` plan.
+///
+/// Folds ALL EQ, Vocal/Instrumental, De-Harshness, Night Mode, and Protection stages into a
+/// single unified 31-band Pre-EQ (`<= 32` bands for Android 15/16 AIDL compatibility and ultra-fast
+/// real-time Binder updates).
 pub fn compile_android_plan(profile: &SoundProfile) -> CompiledAndroidEnginePlan {
-    let pre_filters = build_pre_eq_filters(profile, DESIGN_SAMPLE_RATE);
-    let post_filters = build_post_eq_filters(profile, DESIGN_SAMPLE_RATE);
-    let curve = evaluate_curve(profile, 160);
+    let mut unified_filters = build_pre_eq_filters(profile, DESIGN_SAMPLE_RATE);
+    unified_filters.extend(build_post_eq_filters(profile, DESIGN_SAMPLE_RATE));
+    let curve = evaluate_curve(profile, 140);
 
-    // 31-band high-resolution Pre-EQ for Android DynamicsProcessing
+    // Unified 31-band high-resolution EQ for Android DynamicsProcessing Pre-EQ (<= 32 bands!)
     let pre_eq_bands: Vec<CompiledEqBand> = THIRTY_ONE_BAND_FREQS
         .iter()
         .map(|&freq| {
             let gain = if profile.master_enabled {
-                cascade_magnitude_db(&pre_filters, freq, DESIGN_SAMPLE_RATE).clamp(-24.0, 24.0)
+                cascade_magnitude_db(&unified_filters, freq, DESIGN_SAMPLE_RATE).clamp(-24.0, 24.0)
             } else {
                 0.0
             };
@@ -176,12 +338,12 @@ pub fn compile_android_plan(profile: &SoundProfile) -> CompiledAndroidEnginePlan
         })
         .collect();
 
-    // 10-band Post-EQ for quick tone shaping, tube tilt & speaker protection
+    // 10-band summary used by Classic Global Compatibility Equalizer fallback
     let post_eq_bands: Vec<CompiledEqBand> = GRAPHIC_EQ_FREQS
         .iter()
         .map(|&freq| {
             let gain = if profile.master_enabled {
-                cascade_magnitude_db(&post_filters, freq, DESIGN_SAMPLE_RATE).clamp(-24.0, 24.0)
+                cascade_magnitude_db(&unified_filters, freq, DESIGN_SAMPLE_RATE).clamp(-18.0, 18.0)
             } else {
                 0.0
             };
@@ -192,16 +354,20 @@ pub fn compile_android_plan(profile: &SoundProfile) -> CompiledAndroidEnginePlan
         })
         .collect();
 
-    // Headroom calculation
-    let auto_preamp_offset_db = if profile.auto_preamp && curve.peak_boost_db > 0.1 {
+    // Headroom calculation (Studio Master always enforces strict anti-clipping headroom)
+    let auto_preamp_offset_db = if (profile.auto_preamp || profile.studio_master_mode)
+        && curve.peak_boost_db > 0.1
+    {
         -curve.peak_boost_db.min(18.0)
     } else {
         0.0
     };
 
-    // Split volume boost cleanly: up to +6 dB goes into DynamicsProcessing input gain (caught by
-    // MBC + Limiter for clean punch), and the full range feeds LoudnessEnhancer (up to 1800 mB).
-    let boost_clamped = profile.volume_boost_db.clamp(0.0, 18.0);
+    let boost_clamped = if profile.studio_master_mode {
+        0.0
+    } else {
+        profile.volume_boost_db.clamp(0.0, 18.0)
+    };
     let base_input_gain = (profile.preamp_db.clamp(-15.0, 15.0)
         + auto_preamp_offset_db
         + (boost_clamped * 0.35).min(6.0))
@@ -223,21 +389,44 @@ pub fn compile_android_plan(profile: &SoundProfile) -> CompiledAndroidEnginePlan
         0.0
     };
 
-    let loudness_enhancer_mb = if profile.master_enabled {
+    let loudness_enhancer_mb = if profile.master_enabled && !profile.studio_master_mode {
         (boost_clamped * 100.0).round().clamp(0.0, 1800.0) as i32
     } else {
         0
     };
 
-    // Combine explicit spatial controls with quick-tune sliders
-    let effective_bass = profile.bass_boost_strength.clamp(0.0, 1.0);
-    let effective_virtualizer = profile
-        .virtualizer_strength
-        .max(profile.surround_stage)
-        .clamp(0.0, 1.0);
+    let effective_bass = if profile.studio_master_mode {
+        0.0
+    } else {
+        profile.bass_boost_strength.clamp(0.0, 1.0)
+    };
+    // Studio Master & Voice-Only disable artificial virtualizer coloration
+    let effective_virtualizer = if profile.studio_master_mode
+        || profile.vocal_focus_mode == VocalFocusMode::VoiceOnly
+    {
+        0.0
+    } else if profile.vocal_focus_mode == VocalFocusMode::InstrumentalFocus
+        || profile.vocal_focus_mode == VocalFocusMode::KaraokeCut
+    {
+        profile
+            .virtualizer_strength
+            .max(profile.surround_stage)
+            .max(0.65)
+            .clamp(0.0, 1.0)
+    } else {
+        profile
+            .virtualizer_strength
+            .max(profile.surround_stage)
+            .clamp(0.0, 1.0)
+    };
 
     let bass_boost_per_mille = if profile.master_enabled {
-        (effective_bass * 1000.0).round() as i16
+        let scaled = if profile.vocal_focus_mode == VocalFocusMode::VoiceOnly {
+            0.0
+        } else {
+            effective_bass
+        };
+        (scaled * 1000.0).round() as i16
     } else {
         0
     };
@@ -246,23 +435,27 @@ pub fn compile_android_plan(profile: &SoundProfile) -> CompiledAndroidEnginePlan
     } else {
         0
     };
-    let reverb_preset_id = if profile.master_enabled {
+    let reverb_preset_id = if profile.master_enabled && !profile.studio_master_mode {
         profile.reverb_space.android_preset_id()
     } else {
         0
     };
 
-    // Multi-Band Compressor bands — enhanced automatically when Dolby-style Volume Leveler is ON
-    let mbc_enabled = profile.master_enabled && (profile.mbc_enabled || profile.volume_leveler);
+    // Multi-Band Compressor — disabled in Studio Master to preserve 100% original micro-dynamics!
+    let mbc_enabled = !profile.studio_master_mode
+        && profile.master_enabled
+        && (profile.mbc_enabled
+            || profile.volume_leveler
+            || profile.night_mode
+            || profile.vocal_focus_mode != VocalFocusMode::Balanced);
     let mut mbc_bands: Vec<MbcBandConfig> = if profile.mbc_bands.is_empty() {
         crate::presets::default_mbc_bands()
     } else {
         profile.mbc_bands.clone()
     };
 
-    // Guarantee strictly ascending cutoffs & safe bounds for Android DynamicsProcessing
     let mut prev_cutoff = 40.0_f32;
-    for band in &mut mbc_bands {
+    for (idx, band) in mbc_bands.iter_mut().enumerate() {
         band.cutoff_hz = band.cutoff_hz.max(prev_cutoff + 20.0).min(20000.0);
         prev_cutoff = band.cutoff_hz;
         band.ratio = band.ratio.clamp(1.0, 20.0);
@@ -279,11 +472,41 @@ pub fn compile_android_plan(profile: &SoundProfile) -> CompiledAndroidEnginePlan
             band.ratio = (band.ratio + 1.2).min(6.0);
             band.post_gain_db = (band.post_gain_db + 2.5).min(12.0);
         }
+
+        if profile.night_mode {
+            band.enabled = true;
+            band.threshold_db = (band.threshold_db - 10.0).max(-42.0);
+            band.ratio = (band.ratio + 2.2).min(8.0);
+            band.post_gain_db = (band.post_gain_db + if idx == 2 { 4.5 } else { 2.0 }).min(14.0);
+        }
+
+        // Dynamic multi-band separation boost for Vocal Focus vs Instrumental Focus
+        match profile.vocal_focus_mode {
+            VocalFocusMode::VocalBoost | VocalFocusMode::VoiceOnly => {
+                band.enabled = true;
+                if idx == 2 {
+                    // Vocals & High-Mid band (850 Hz - 4.5 kHz): lift & compress cleanly
+                    band.post_gain_db = (band.post_gain_db + 3.0).min(14.0);
+                    band.ratio = band.ratio.max(2.6);
+                } else if profile.vocal_focus_mode == VocalFocusMode::VoiceOnly {
+                    band.post_gain_db = (band.post_gain_db - 4.5).max(-12.0);
+                }
+            }
+            VocalFocusMode::InstrumentalFocus | VocalFocusMode::KaraokeCut => {
+                band.enabled = true;
+                if idx == 2 {
+                    band.post_gain_db = (band.post_gain_db - 4.0).max(-12.0);
+                } else {
+                    band.post_gain_db = (band.post_gain_db + 2.0).min(12.0);
+                }
+            }
+            VocalFocusMode::Balanced => {}
+        }
     }
 
-    // Always engage anti-clipping limiter when volume boost or leveler is active
     let mut limiter = profile.limiter.clone();
-    if profile.master_enabled && (boost_clamped > 0.5 || profile.volume_leveler) {
+    if profile.master_enabled && (boost_clamped > 0.5 || profile.volume_leveler || profile.night_mode)
+    {
         limiter.enabled = true;
     }
     limiter.threshold_db = limiter.threshold_db.clamp(-12.0, -0.1);

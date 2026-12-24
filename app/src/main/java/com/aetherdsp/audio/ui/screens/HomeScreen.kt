@@ -3,6 +3,7 @@ package com.aetherdsp.audio.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +31,8 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -47,6 +51,7 @@ import com.aetherdsp.audio.nativebridge.CompiledAndroidEnginePlan
 import com.aetherdsp.audio.nativebridge.CurveAnalysis
 import com.aetherdsp.audio.nativebridge.SoundMode
 import com.aetherdsp.audio.nativebridge.SoundProfile
+import com.aetherdsp.audio.nativebridge.VocalFocusMode
 import com.aetherdsp.audio.ui.components.FrequencyCurveCard
 import com.aetherdsp.audio.ui.components.SectionCard
 import com.aetherdsp.audio.ui.components.SettingToggleRow
@@ -56,10 +61,11 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Easy & Clean main control dashboard:
- * - Live Rust 64-bit curve preview
- * - Live Audio Player Hook & Compatibility Bar (shows YouTube Music / Spotify lock & 1-tap fix)
- * - Power Volume Maximizer (up to +18 dB safe loudness boost + Dolby-style Volume Leveler)
+ * Easy & Clean main control dashboard (v2.0):
+ * - Live Rust 64-bit curve + optional real-time 24-band FFT spectrum bars
+ * - Live Audio Player Hook & Compatibility Bar
+ * - Vocal & Background Music (Instrumental) Mixer (Voice Only / Vocal Boost / Instrumental / Karaoke)
+ * - Power Volume Maximizer (+18 dB safe boost + Dolby-style Leveler + Night Whisper Mode)
  * - Dolby Atmos-inspired 1-tap Sound Modes
  * - Quick Tone Trio (Deep Bass, Vocal Clarity, 3D Surround Stage)
  */
@@ -69,8 +75,10 @@ fun HomeScreen(
     curve: CurveAnalysis,
     plan: CompiledAndroidEnginePlan,
     runtimeStatus: EngineRuntimeStatus,
+    spectrumBars: List<Float>,
     legacyEqMode: Boolean,
     onSelectSoundMode: (SoundMode) -> Unit,
+    onSelectVocalFocus: (VocalFocusMode) -> Unit,
     onUpdateProfile: ((SoundProfile) -> SoundProfile) -> Unit,
     onReattachEngine: () -> Unit,
     onToggleLegacyMode: (Boolean) -> Unit
@@ -80,14 +88,15 @@ fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Live Curve & Active Mode Summary
+        // 1. Live Curve + Optional Dancing FFT Spectrum
         item {
             FrequencyCurveCard(
                 curve = curve,
                 parametricBands = profile.parametricBands,
                 masterEnabled = profile.masterEnabled,
                 autoPreampOffsetDb = plan.autoPreampOffsetDb,
-                height = 128.dp
+                spectrumBars = spectrumBars,
+                height = 132.dp
             )
         }
 
@@ -101,7 +110,119 @@ fun HomeScreen(
             )
         }
 
-        // 3. Power Volume Maximizer (Loudness Enhancer + Anti-Clip Limiter)
+        // 2.5 NEW: Studio Master Reference (True Original Sound — Zero Fatigue, Pure Detail)
+        item {
+            SectionCard(
+                title = "Studio Master Reference",
+                subtitle = if (profile.studioMasterMode) {
+                    "ACTIVE • Zero-mud, anti-fatigue ear relief, pure uncolored micro-detail & original dynamics"
+                } else {
+                    "Hear any song in true original studio monitor clarity — zero ear fatigue for long sessions"
+                },
+                trailing = {
+                    androidx.compose.material3.Switch(
+                        checked = profile.studioMasterMode,
+                        onCheckedChange = { checked ->
+                            onUpdateProfile { it.copy(studioMasterMode = checked) }
+                        },
+                        colors = androidx.compose.material3.SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF041421),
+                            checkedTrackColor = AetherColors.Emerald,
+                            uncheckedThumbColor = AetherColors.TextSecondary,
+                            uncheckedTrackColor = AetherColors.SurfaceElevated,
+                            uncheckedBorderColor = AetherColors.Border
+                        )
+                    )
+                }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "Zero Mud (210Hz)" to AetherColors.Cyan,
+                        "Anti-Fatigue (6.8k)" to AetherColors.Emerald,
+                        "Studio Air (13.5k)" to AetherColors.Amber
+                    ).forEach { (tag, col) ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    col.copy(alpha = if (profile.studioMasterMode) 0.18f else 0.07f)
+                                )
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tag,
+                                color = if (profile.studioMasterMode) col else AetherColors.TextMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. NEW: Vocal & Background Music / Instrumental Mixer
+        item {
+            SectionCard(
+                title = "Vocal & Background Music Mixer",
+                subtitle = "Boost singer/voice or lower/lift background instruments independently"
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    VocalFocusMode.entries.forEach { vMode ->
+                        val selected = profile.vocalFocusMode == vMode
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectVocalFocus(vMode) },
+                            label = { Text(vMode.displayName, fontSize = 11.5.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AetherColors.Emerald.copy(alpha = 0.22f),
+                                selectedLabelColor = AetherColors.TextPrimary,
+                                containerColor = AetherColors.SurfaceElevated,
+                                labelColor = AetherColors.TextSecondary
+                            )
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                StudioSlider(
+                    label = "Vocal / Voice Level",
+                    subtitle = "Human voice formants & dialogue presence",
+                    valueText = String.format(Locale.US, "%+.1f dB", profile.vocalLevelDb),
+                    value = profile.vocalLevelDb,
+                    valueRange = -12f..12f,
+                    accentColor = AetherColors.Emerald,
+                    enabled = profile.masterEnabled,
+                    onValueChange = { v -> onUpdateProfile { it.copy(vocalLevelDb = v) } }
+                )
+
+                StudioSlider(
+                    label = "Background Music / Instrumental",
+                    subtitle = "Drums, bassline, guitars, synth & backing bed",
+                    valueText = String.format(Locale.US, "%+.1f dB", profile.instrumentalLevelDb),
+                    value = profile.instrumentalLevelDb,
+                    valueRange = -12f..12f,
+                    accentColor = AetherColors.Violet,
+                    enabled = profile.masterEnabled,
+                    onValueChange = { v -> onUpdateProfile { it.copy(instrumentalLevelDb = v) } }
+                )
+            }
+        }
+
+        // 4. Power Volume Maximizer (Loudness Enhancer + Anti-Clip Limiter + Night Mode)
         item {
             val isTurbo = profile.volumeBoostDb > 10f
             val boostAccent = when {
@@ -155,10 +276,19 @@ fun HomeScreen(
                         onUpdateProfile { it.copy(volumeLeveler = checked) }
                     }
                 )
+                SettingToggleRow(
+                    title = "Late-Night Whisper Mode",
+                    subtitle = "Tames booming explosions & lifts quiet dialogue for night listening",
+                    checked = profile.nightMode,
+                    accentColor = AetherColors.Violet,
+                    onCheckedChange = { checked ->
+                        onUpdateProfile { it.copy(nightMode = checked) }
+                    }
+                )
             }
         }
 
-        // 4. Dolby Atmos-Inspired Sound Modes
+        // 5. Dolby Atmos-Inspired Sound Modes
         item {
             SectionCard(
                 title = "Atmos-Class Sound Modes",
@@ -196,7 +326,7 @@ fun HomeScreen(
             }
         }
 
-        // 5. Quick Tone Trio (Easy everyday fine-tuning)
+        // 6. Quick Tone Trio
         item {
             SectionCard(
                 title = "Quick Tone Shaping",
@@ -335,7 +465,7 @@ private fun AudioHookStatusCard(
         if (!hasDirectSession) {
             Text(
                 text = runtimeStatus.warningDetail
-                    ?: "Tip for YouTube Music / Spotify: Pause & play once (or open Equalizer in YouTube Music Settings) to lock directly onto its stream. Turn off your phone's built-in Dolby / SoundAlive EQ if sound doesn't change.",
+                    ?: "Tip: Pause & resume YouTube Music once (or open Equalizer in YouTube Music Settings) to lock directly onto its audio stream.",
                 color = if (hasWarning) AetherColors.Amber else AetherColors.TextSecondary,
                 fontSize = 11.sp,
                 lineHeight = 15.sp

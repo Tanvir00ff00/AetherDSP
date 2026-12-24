@@ -8,18 +8,22 @@ AetherDSP is a powerful, clean, non-root Android system-wide audio tuning applic
 
 ## Core Capabilities
 
-### 1. System-Wide Audio Processing (All Apps, All Output Modes)
-- **Global Output Mix (`audioSessionId = 0`)**: Applies tuning across the entire Android media stream (YouTube, Chrome, TikTok, Games, Spotify, etc.).
-- **Active App Session Tracking**: Automatically hooks into individual media player audio sessions via `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION` / `ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION` (Spotify, YouTube Music, Poweramp, VLC, etc.).
-- **Android `DynamicsProcessing` Pipeline (API 28+)**:
-  - Independent stereo channel Input Gain & L/R Balance
-  - **31-band** high-resolution Pre-EQ (compiled in Rust from your Graphic + Parametric EQ)
-  - **4-band Multi-Band Compressor (MBC)** (Sub/Bass, Low-Mid, Vocals/High-Mid, Air/Treble)
-  - **10-band** Post-EQ (Quick Tone macro controls + Analog tilt + Speaker protection)
-  - **Soft-Knee Master Limiter** to prevent clipping at high loudness
-- **Hardware & HAL Audio Effects**: `LoudnessEnhancer` (up to +18 dB safe Volume Maximizer), `BassBoost`, `Virtualizer` (3D Spatial Stage), and `PresetReverb`.
+### 1. Zero-Lag System-Wide Audio Engine (All Apps, All Output Modes)
+- **120 FPS Zero-Lag Conflated Pipeline**: Sliders update UI state instantaneously while a dedicated `Channel.CONFLATED` background DSP worker sends minimal diff-based incremental Binder IPC updates to `AudioFlinger` (with configurable **5ms / 10ms / 20ms** low-latency `setPreferredFrameDuration`).
+- **Android 15/16 AIDL-Safe 31-Band Unified Pre-EQ**: Folds Graphic EQ, Parametric EQ, Quick Tone, Vocal/Instrumental Sculptor, De-Harshness, and Studio Master into 31 unified bands (`<= 32` AIDL cap) + 4-band MBC + Soft-Knee Limiter.
+- **Deep Android Integration**:
+  - **Quick Settings Tile (`AetherTileService`)** with 1-tap `StatusBarManager.requestAddTileService()` pinning & live mode/device subtitle.
+  - **Home Screen App Shortcuts** (`Toggle Sound`, `Cinema Atmos`, `Vocal Boost`, `Max Loudness`).
+  - **Dynamic `RECEIVER_EXPORTED` Session Listener** + `ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL` + optional **Poweramp/Wavelet-style `DUMP` Enhanced Session Scanner** for Chrome, TikTok, Instagram, and YouTube.
+  - **Live 24-Band FFT Audio Spectrum Visualizer** (`android.media.audiofx.Visualizer`).
 
-### 2. Automatic Per-Device Profile Switching
+### 2. Signature v2.0 Acoustic & Mastering Features
+- **Studio Master Reference (True Original Sound)**: Clears consumer mid-bass mud (210 Hz), smooths fatiguing ear-canal resonance spikes (3.8 kHz & 6.8 kHz), recovers studio micro-detail air (13.5 kHz), disables artificial coloration/compression, and engages natural nearfield crossfeed for zero listening fatigue.
+- **Vocal & Background Music / Instrumental Mixer**: Independent **Vocal Level** & **Background Music / Instrumental Level** sliders (`-12 dB` to `+12 dB`), plus 1-tap modes (`Balanced`, `Vocal Boost`, `Voice Only`, `Instrumental`, and bass-preserving Mid-Side `Karaoke Cut`).
+- **Built-in 22-Model Headphone AutoEQ Database**: 1-tap studio-measured correction curves for Sony WH/WF-1000XM5/XM4, AirPods Pro 2, Galaxy Buds2/3 Pro, OnePlus, Realme, Redmi, Nothing, Soundcore, JBL, Bose, Sennheiser, ATH-M50x, Moondrop, and KZ.
+- **De-Esser / Harshness Smoother**, **Late-Night Whisper Mode**, **Power Volume Maximizer (+18 dB)**, and **Custom Named User Presets**.
+
+### 3. Automatic Per-Device Profile Switching
 Monitors hardware output changes in real time via `AudioDeviceCallback`:
 - **Wireless Bluetooth** (remembers separate profiles per Bluetooth device name!)
 - **Wired Headphones / Aux**

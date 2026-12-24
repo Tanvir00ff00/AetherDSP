@@ -12,11 +12,14 @@ import com.aetherdsp.audio.nativebridge.CompiledAndroidEnginePlan
 import com.aetherdsp.audio.nativebridge.CurveAnalysis
 import com.aetherdsp.audio.nativebridge.EngineInfo
 import com.aetherdsp.audio.nativebridge.EqPresetSummary
+import com.aetherdsp.audio.nativebridge.HeadphoneAutoEqSummary
 import com.aetherdsp.audio.nativebridge.OutputMode
 import com.aetherdsp.audio.nativebridge.ParametricBand
+import com.aetherdsp.audio.nativebridge.SavedUserPreset
 import com.aetherdsp.audio.nativebridge.SoundMode
 import com.aetherdsp.audio.nativebridge.SoundProfile
 import com.aetherdsp.audio.nativebridge.TestSignalType
+import com.aetherdsp.audio.nativebridge.VocalFocusMode
 import kotlinx.coroutines.flow.StateFlow
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -29,15 +32,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val runtimeStatus: StateFlow<EngineRuntimeStatus> = engine.runtimeStatus
     val settings: StateFlow<EngineSettings> = engine.settings
     val labState: StateFlow<AcousticLabState> = engine.labState
+    val userPresets: StateFlow<List<SavedUserPreset>> = engine.userPresets
+    val spectrumBars: StateFlow<List<Float>> = engine.spectrumBars
 
     val engineInfo: EngineInfo = engine.engineInfo
     val eqPresets: List<EqPresetSummary> = engine.eqPresets
+    val headphoneModels: List<HeadphoneAutoEqSummary> = engine.headphoneModels
 
     fun toggleMasterPower() = engine.toggleMasterPower()
 
     fun applySoundMode(mode: SoundMode) = engine.applySoundMode(mode)
 
+    fun setVocalFocusMode(mode: VocalFocusMode) {
+        engine.updateProfile(markCustom = true) { it.copy(vocalFocusMode = mode) }
+    }
+
     fun applyEqPreset(presetId: String) = engine.applyEqPreset(presetId)
+
+    fun applyHeadphoneModel(modelId: String) = engine.applyHeadphoneModel(modelId)
+
+    fun saveUserPreset(name: String) = engine.saveCurrentAsUserPreset(name)
+
+    fun applyUserPreset(preset: SavedUserPreset) = engine.applyUserPreset(preset)
+
+    fun deleteUserPreset(id: String) = engine.deleteUserPreset(id)
 
     fun updateProfile(markCustom: Boolean = true, transform: (SoundProfile) -> SoundProfile) {
         engine.updateProfile(markCustom = markCustom, transform = transform)
@@ -77,6 +95,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectManualOutputMode(mode: OutputMode?) = engine.selectManualOutputMode(mode)
 
     fun reattachEngine() = engine.reattachEngine()
+
+    fun syncSpectrum() = engine.syncSpectrumState()
 
     fun updateSettings(transform: (EngineSettings) -> EngineSettings) =
         engine.updateSettings(transform)

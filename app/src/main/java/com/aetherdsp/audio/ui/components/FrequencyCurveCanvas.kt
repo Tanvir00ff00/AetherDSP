@@ -17,7 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -36,7 +38,7 @@ import kotlin.math.log10
 
 /**
  * Renders the exact 20 Hz - 20 kHz composite frequency response computed by the
- * 64-bit Rust biquad cascade, with logarithmic frequency grid and parametric markers.
+ * 64-bit Rust biquad cascade, optionally overlaid with live 24-band FFT audio spectrum bars.
  */
 @Composable
 fun FrequencyCurveCard(
@@ -45,6 +47,7 @@ fun FrequencyCurveCard(
     masterEnabled: Boolean,
     autoPreampOffsetDb: Float,
     modifier: Modifier = Modifier,
+    spectrumBars: List<Float> = emptyList(),
     height: Dp = 176.dp,
     showTelemetryHeader: Boolean = true
 ) {
@@ -65,7 +68,11 @@ fun FrequencyCurveCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "LIVE RESPONSE • RUST 64-BIT",
+                    text = if (spectrumBars.any { it > 0.02f }) {
+                        "LIVE SPECTRUM • RUST 64-BIT"
+                    } else {
+                        "LIVE RESPONSE • RUST 64-BIT"
+                    },
                     color = AetherColors.TextMuted,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -107,6 +114,33 @@ fun FrequencyCurveCard(
                 fun dbToY(db: Float): Float {
                     val clamped = db.coerceIn(minDb, maxDb)
                     return ((maxDb - clamped) / (maxDb - minDb)) * h
+                }
+
+                // 0. Optional Real-Time 24-Band FFT Spectrum Bars behind curve
+                if (masterEnabled && spectrumBars.isNotEmpty()) {
+                    val count = spectrumBars.size
+                    val gap = 4f
+                    val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
+                    for (i in 0 until count) {
+                        val level = spectrumBars[i].coerceIn(0f, 1f)
+                        if (level > 0.01f) {
+                            val barH = level * h * 0.88f
+                            val x = i * (barW + gap)
+                            drawRoundRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        AetherColors.Violet.copy(alpha = 0.42f),
+                                        AetherColors.Cyan.copy(alpha = 0.14f)
+                                    ),
+                                    startY = h - barH,
+                                    endY = h
+                                ),
+                                topLeft = Offset(x, h - barH),
+                                size = Size(barW, barH),
+                                cornerRadius = CornerRadius(4f, 4f)
+                            )
+                        }
+                    }
                 }
 
                 // Vertical frequency grid lines
@@ -161,13 +195,12 @@ fun FrequencyCurveCard(
                         path = fillPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                accent.copy(alpha = 0.28f),
-                                accent.copy(alpha = 0.03f)
+                                accent.copy(alpha = 0.24f),
+                                accent.copy(alpha = 0.02f)
                             )
                         )
                     )
 
-                    // Subtle glow pass
                     drawPath(
                         path = linePath,
                         color = accent.copy(alpha = 0.30f),
@@ -178,7 +211,6 @@ fun FrequencyCurveCard(
                         )
                     )
 
-                    // Crisp main response curve
                     drawPath(
                         path = linePath,
                         color = accent,
@@ -211,7 +243,6 @@ fun FrequencyCurveCard(
             }
         }
 
-        // Frequency axis labels
         Row(
             modifier = Modifier
                 .fillMaxWidth()

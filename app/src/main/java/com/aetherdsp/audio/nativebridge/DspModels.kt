@@ -46,6 +46,24 @@ enum class SoundMode(val wireName: String, val displayName: String, val subtitle
 }
 
 @Serializable
+enum class VocalFocusMode(val wireName: String, val displayName: String, val subtitle: String) {
+    @SerialName("balanced")
+    BALANCED("balanced", "Balanced", "Original vocal & music balance"),
+
+    @SerialName("vocal_boost")
+    VOCAL_BOOST("vocal_boost", "Vocal Boost", "Bring singer & voice forward"),
+
+    @SerialName("voice_only")
+    VOICE_ONLY("voice_only", "Voice Only", "Heavy backing music reduction"),
+
+    @SerialName("instrumental_focus")
+    INSTRUMENTAL_FOCUS("instrumental_focus", "Instrumental", "Boost music & soften vocals"),
+
+    @SerialName("karaoke_cut")
+    KARAOKE_CUT("karaoke_cut", "Karaoke Cut", "Deep vocal scoop + wide backing")
+}
+
+@Serializable
 enum class FilterType(val wireName: String, val shortLabel: String) {
     @SerialName("peaking")
     PEAKING("peaking", "Peak"),
@@ -156,6 +174,13 @@ data class SoundProfile(
     @SerialName("deep_bass_db") val deepBassDb: Float = 2f,
     @SerialName("vocal_clarity_db") val vocalClarityDb: Float = 1f,
     @SerialName("surround_stage") val surroundStage: Float = 0.35f,
+    @SerialName("vocal_focus_mode") val vocalFocusMode: VocalFocusMode = VocalFocusMode.BALANCED,
+    @SerialName("vocal_level_db") val vocalLevelDb: Float = 0f,
+    @SerialName("instrumental_level_db") val instrumentalLevelDb: Float = 0f,
+    @SerialName("de_harshness") val deHarshness: Float = 0f,
+    @SerialName("night_mode") val nightMode: Boolean = false,
+    @SerialName("studio_master_mode") val studioMasterMode: Boolean = false,
+    @SerialName("headphone_model_id") val headphoneModelId: String? = null,
     @SerialName("graphic_eq_enabled") val graphicEqEnabled: Boolean = true,
     @SerialName("graphic_gains_db") val graphicGainsDb: List<Float> = List(10) { 0f },
     @SerialName("parametric_eq_enabled") val parametricEqEnabled: Boolean = true,
@@ -172,6 +197,22 @@ data class SoundProfile(
     @SerialName("mbc_enabled") val mbcEnabled: Boolean = true,
     @SerialName("mbc_bands") val mbcBands: List<MbcBandConfig> = emptyList(),
     val limiter: LimiterConfig = LimiterConfig()
+)
+
+@Serializable
+data class HeadphoneAutoEqSummary(
+    val id: String,
+    val brand: String,
+    val model: String,
+    @SerialName("form_factor") val formFactor: String,
+    val target: String
+)
+
+@Serializable
+data class SavedUserPreset(
+    val id: String,
+    val name: String,
+    val profile: SoundProfile
 )
 
 @Serializable
@@ -231,8 +272,8 @@ data class AutoEqImportResult(
 @Serializable
 data class EngineInfo(
     val engine: String = "AetherDSP Rust Core",
-    val version: String = "1.0.0",
-    val precision: String = "64-bit IEEE-754 Biquad Cascade",
+    val version: String = "2.0.0",
+    val precision: String = "64-bit IEEE-754 Biquad + M/S Vocal Engine",
     @SerialName("pre_eq_resolution_bands") val preEqResolutionBands: Int = 31,
     @SerialName("mbc_bands") val mbcBands: Int = 4
 )

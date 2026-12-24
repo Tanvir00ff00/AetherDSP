@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="toggle_power"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_aether"
+        android:shortcutShortLabel="@string/shortcut_toggle">
+        <intent
+            android:action="com.aetherdsp.audio.SHORTCUT_ACTION"
+            android:targetPackage="com.aetherdsp.audio"
+            android:targetClass="com.aetherdsp.audio.MainActivity">
+            <extra android:name="shortcut_cmd" android:value="toggle_power" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="mode_cinema"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_aether"
+        android:shortcutShortLabel="@string/shortcut_cinema">
+        <intent
+            android:action="com.aetherdsp.audio.SHORTCUT_ACTION"
+            android:targetPackage="com.aetherdsp.audio"
+            android:targetClass="com.aetherdsp.audio.MainActivity">
+            <extra android:name="shortcut_cmd" android:value="cinema" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="mode_vocal"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_aether"
+        android:shortcutShortLabel="@string/shortcut_vocal">
+        <intent
+            android:action="com.aetherdsp.audio.SHORTCUT_ACTION"
+            android:targetPackage="com.aetherdsp.audio"
+            android:targetClass="com.aetherdsp.audio.MainActivity">
+            <extra android:name="shortcut_cmd" android:value="vocal_boost" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="mode_max_loud"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_aether"
+        android:shortcutShortLabel="@string/shortcut_max_loud">
+        <intent
+            android:action="com.aetherdsp.audio.SHORTCUT_ACTION"
+            android:targetPackage="com.aetherdsp.audio"
+            android:targetClass="com.aetherdsp.audio.MainActivity">
+            <extra android:name="shortcut_cmd" android:value="max_loudness" />
+        </intent>
+    </shortcut>
+</shortcuts>

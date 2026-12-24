@@ -40,6 +40,12 @@ object RustDspBridge {
     private external fun nativeApplyEqPresetJson(profileJson: String, presetId: String): String
 
     @JvmStatic
+    private external fun nativeListHeadphonesJson(): String
+
+    @JvmStatic
+    private external fun nativeApplyHeadphoneModelJson(profileJson: String, modelId: String): String
+
+    @JvmStatic
     private external fun nativeCompileAndroidPlanJson(profileJson: String): String
 
     @JvmStatic
@@ -98,6 +104,21 @@ object RustDspBridge {
         }.getOrDefault(profile)
     }
 
+    fun listHeadphoneModels(): List<HeadphoneAutoEqSummary> {
+        if (!isNativeLoaded) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<HeadphoneAutoEqSummary>>(nativeListHeadphonesJson())
+        }.getOrDefault(emptyList())
+    }
+
+    fun applyHeadphoneModel(profile: SoundProfile, modelId: String): SoundProfile {
+        if (!isNativeLoaded) return profile
+        return runCatching {
+            val out = nativeApplyHeadphoneModelJson(json.encodeToString(profile), modelId)
+            json.decodeFromString<SoundProfile>(out)
+        }.getOrDefault(profile)
+    }
+
     fun compileAndroidPlan(profile: SoundProfile): CompiledAndroidEnginePlan {
         if (!isNativeLoaded) return CompiledAndroidEnginePlan(masterEnabled = profile.masterEnabled)
         return runCatching {
@@ -106,7 +127,7 @@ object RustDspBridge {
         }.getOrDefault(CompiledAndroidEnginePlan(masterEnabled = profile.masterEnabled))
     }
 
-    fun evaluateCurve(profile: SoundProfile, numPoints: Int = 128): CurveAnalysis {
+    fun evaluateCurve(profile: SoundProfile, numPoints: Int = 120): CurveAnalysis {
         if (!isNativeLoaded) return CurveAnalysis()
         return runCatching {
             val out = nativeEvaluateCurveJson(json.encodeToString(profile), numPoints)
@@ -148,4 +169,9 @@ object RustDspBridge {
 
     fun decodeProfileJson(raw: String): SoundProfile? =
         runCatching { json.decodeFromString<SoundProfile>(raw) }.getOrNull()
+
+    fun encodeUserPresetsJson(presets: List<SavedUserPreset>): String = json.encodeToString(presets)
+
+    fun decodeUserPresetsJson(raw: String): List<SavedUserPreset> =
+        runCatching { json.decodeFromString<List<SavedUserPreset>>(raw) }.getOrDefault(emptyList())
 }

@@ -22,8 +22,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,7 +59,9 @@ import com.aetherdsp.audio.nativebridge.CurveAnalysis
 import com.aetherdsp.audio.nativebridge.EqPresetSummary
 import com.aetherdsp.audio.nativebridge.FilterType
 import com.aetherdsp.audio.nativebridge.GRAPHIC_EQ_LABELS
+import com.aetherdsp.audio.nativebridge.HeadphoneAutoEqSummary
 import com.aetherdsp.audio.nativebridge.ParametricBand
+import com.aetherdsp.audio.nativebridge.SavedUserPreset
 import com.aetherdsp.audio.nativebridge.SoundProfile
 import com.aetherdsp.audio.ui.components.FrequencyCurveCard
 import com.aetherdsp.audio.ui.components.SectionCard
@@ -72,58 +77,136 @@ fun EqualizerScreen(
     profile: SoundProfile,
     curve: CurveAnalysis,
     plan: CompiledAndroidEnginePlan,
+    spectrumBars: List<Float>,
     presets: List<EqPresetSummary>,
+    headphoneModels: List<HeadphoneAutoEqSummary>,
+    userPresets: List<SavedUserPreset>,
     onUpdateGraphicBand: (Int, Float) -> Unit,
     onFlattenGraphic: () -> Unit,
     onAddParametricBand: (ParametricBand) -> Unit,
     onUpdateParametricBand: (ParametricBand) -> Unit,
     onRemoveParametricBand: (Int) -> Unit,
     onApplyPreset: (String) -> Unit,
+    onApplyHeadphoneModel: (String) -> Unit,
+    onSaveUserPreset: (String) -> Unit,
+    onApplyUserPreset: (SavedUserPreset) -> Unit,
+    onDeleteUserPreset: (String) -> Unit,
     onImportAutoEq: (String) -> AutoEqImportResult,
     onExportAutoEq: () -> String,
     onUpdateProfile: ((SoundProfile) -> SoundProfile) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
-    // 0 = Easy 10-Band Graphic EQ, 1 = Pro Parametric EQ
     var eqModeTab by remember { mutableIntStateOf(0) }
     var showAutoEqDialog by remember { mutableStateOf(false) }
+    var showHeadphoneDialog by remember { mutableStateOf(false) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Live High-Resolution Rust Curve
+        // 1. Live High-Resolution Rust Curve + Spectrum
         item {
             FrequencyCurveCard(
                 curve = curve,
                 parametricBands = profile.parametricBands,
                 masterEnabled = profile.masterEnabled,
                 autoPreampOffsetDb = plan.autoPreampOffsetDb,
+                spectrumBars = spectrumBars,
                 height = 176.dp
             )
         }
 
-        // 2. Curated Audiophile Presets Strip + AutoEQ Import
+        // 2. Built-in Headphone AutoEQ DB + Custom Presets + AutoEQ .txt
         item {
             SectionCard(
-                title = "Signature Presets & AutoEQ",
-                trailing = {
-                    OutlinedButton(
-                        onClick = { showAutoEqDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.FileUpload,
-                            contentDescription = "AutoEQ",
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("AutoEQ", fontSize = 11.5.sp)
-                    }
+                title = "Presets, Headphones & AutoEQ",
+                subtitle = profile.headphoneModelId?.let { id ->
+                    val match = headphoneModels.find { it.id == id }
+                    if (match != null) "Active Headphone AutoEQ: ${match.brand} ${match.model}" else null
                 }
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showHeadphoneDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Models (${headphoneModels.size})", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showSavePresetDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Save Tune", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showAutoEqDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(0.9f)
+                    ) {
+                        Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("AutoEQ", fontSize = 11.sp)
+                    }
+                }
+
+                // Custom saved user presets (if any)
+                if (userPresets.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "MY SAVED TUNES",
+                        color = AetherColors.Emerald,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        userPresets.forEach { saved ->
+                            FilterChip(
+                                selected = true,
+                                onClick = {
+                                    onApplyUserPreset(saved)
+                                    onShowMessage("Loaded '${saved.name}'")
+                                },
+                                label = { Text(saved.name, fontSize = 12.sp) },
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Delete preset",
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable {
+                                                onDeleteUserPreset(saved.id)
+                                                onShowMessage("Deleted '${saved.name}'")
+                                            }
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AetherColors.Emerald.copy(alpha = 0.18f),
+                                    selectedLabelColor = AetherColors.TextPrimary
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -202,11 +285,10 @@ fun EqualizerScreen(
         }
 
         if (eqModeTab == 0) {
-            // 10-Band Graphic EQ
             item {
                 SectionCard(
                     title = "10-Band Precision Graphic EQ",
-                    subtitle = "Compiled to 31-band Android DynamicsProcessing in Rust",
+                    subtitle = "Compiled in Rust to 31-band Android DynamicsProcessing (incremental live updates)",
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
@@ -252,7 +334,6 @@ fun EqualizerScreen(
                 }
             }
         } else {
-            // Pro Parametric EQ Header + Add Band
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -298,7 +379,7 @@ fun EqualizerScreen(
                 item {
                     SectionCard {
                         Text(
-                            text = "No parametric bands yet. Tap 'Add Band' or import an AutoEQ (.txt) profile to design surgical custom biquad filters.",
+                            text = "No parametric bands yet. Tap 'Add Band', pick a headphone from 'Models', or import an AutoEQ (.txt) profile.",
                             color = AetherColors.TextSecondary,
                             fontSize = 13.sp
                         )
@@ -319,6 +400,31 @@ fun EqualizerScreen(
         item { Spacer(Modifier.height(16.dp)) }
     }
 
+    if (showHeadphoneDialog) {
+        HeadphonePickerDialog(
+            models = headphoneModels,
+            activeModelId = profile.headphoneModelId,
+            onDismiss = { showHeadphoneDialog = false },
+            onSelect = { model ->
+                onApplyHeadphoneModel(model.id)
+                onShowMessage("Applied AutoEQ for ${model.brand} ${model.model}")
+                eqModeTab = 1
+                showHeadphoneDialog = false
+            }
+        )
+    }
+
+    if (showSavePresetDialog) {
+        SavePresetDialog(
+            onDismiss = { showSavePresetDialog = false },
+            onSave = { name ->
+                onSaveUserPreset(name)
+                onShowMessage("Saved custom preset '$name'")
+                showSavePresetDialog = false
+            }
+        )
+    }
+
     if (showAutoEqDialog) {
         AutoEqDialog(
             initialExport = onExportAutoEq(),
@@ -336,13 +442,146 @@ fun EqualizerScreen(
 }
 
 @Composable
+private fun HeadphonePickerDialog(
+    models: List<HeadphoneAutoEqSummary>,
+    activeModelId: String?,
+    onDismiss: () -> Unit,
+    onSelect: (HeadphoneAutoEqSummary) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(models, query) {
+        val q = query.trim()
+        if (q.isEmpty()) models
+        else models.filter {
+            it.brand.contains(q, ignoreCase = true) ||
+                it.model.contains(q, ignoreCase = true) ||
+                it.formFactor.contains(q, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AetherColors.Surface,
+        title = {
+            Text(
+                "Headphone AutoEQ Database",
+                color = AetherColors.TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(modifier = Modifier.height(340.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search Sony, AirPods, Galaxy, KZ, JBL...", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(filtered, key = { it.id }) { item ->
+                        val selected = item.id == activeModelId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) AetherColors.Cyan.copy(alpha = 0.16f)
+                                    else AetherColors.SurfaceElevated
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) AetherColors.Cyan else AetherColors.Border,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelect(item) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${item.brand} ${item.model}",
+                                    color = AetherColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${item.formFactor} • ${item.target}",
+                                    color = AetherColors.TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (selected) {
+                                Text("ACTIVE", color = AetherColors.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = AetherColors.Cyan)
+            }
+        }
+    )
+}
+
+@Composable
+private fun SavePresetDialog(
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var presetName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AetherColors.Surface,
+        title = {
+            Text("Save Custom Preset", color = AetherColors.TextPrimary, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column {
+                Text(
+                    "Saves your complete sound setup (EQ, Vocal/Instrumental balance, Bass, Spatial & Dynamics).",
+                    color = AetherColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = presetName,
+                    onValueChange = { presetName = it },
+                    placeholder = { Text("e.g. Late Night Bass, Acoustic Vocal", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(presetName.ifBlank { "My Custom Tune" }) },
+                colors = ButtonDefaults.buttonColors(containerColor = AetherColors.Cyan)
+            ) {
+                Text("Save", color = Color(0xFF041421), fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = AetherColors.TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
 private fun ParametricBandCard(
     band: ParametricBand,
     enabled: Boolean,
     onUpdate: (ParametricBand) -> Unit,
     onRemove: () -> Unit
 ) {
-    // Logarithmic mapping for frequency slider: 20 Hz .. 20000 Hz
     val logMin = log10(20.0)
     val logMax = log10(20000.0)
     val freqNorm = ((log10(band.frequency.coerceIn(20.0, 20000.0)) - logMin) / (logMax - logMin)).toFloat()
@@ -366,7 +605,6 @@ private fun ParametricBandCard(
             }
         }
     ) {
-        // Filter type chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()

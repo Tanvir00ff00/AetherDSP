@@ -35,6 +35,18 @@ pub enum SoundMode {
     Custom,
 }
 
+/// Vocal vs Instrumental (Background Music) balance presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VocalFocusMode {
+    #[default]
+    Balanced,
+    VocalBoost,
+    VoiceOnly,
+    InstrumentalFocus,
+    KaraokeCut,
+}
+
 /// Biquad filter topologies following Robert Bristow-Johnson's Audio EQ Cookbook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +159,29 @@ pub struct SoundProfile {
     pub vocal_clarity_db: f32,
     pub surround_stage: f32, // 0.0 ..= 1.0
 
+    /// Vocal vs Background Music / Instrumental Sculptor (v2.0).
+    #[serde(default)]
+    pub vocal_focus_mode: VocalFocusMode,
+    /// Independent Vocal prominence gain in dB (-12.0 ..= +12.0).
+    #[serde(default)]
+    pub vocal_level_db: f32,
+    /// Independent Background Music / Instrumental level in dB (-12.0 ..= +12.0).
+    #[serde(default)]
+    pub instrumental_level_db: f32,
+    /// De-Esser / High-frequency harshness & sibilance smoother (0.0 ..= 1.0).
+    #[serde(default)]
+    pub de_harshness: f32,
+    /// Late-Night / Cinema Whisper Mode (tight dynamic range + lifted dialogue).
+    #[serde(default)]
+    pub night_mode: bool,
+    /// Studio Master Reference Mode: true uncolored studio-monitor clarity, micro-detail air,
+    /// anti-fatigue ear-canal resonance smoothing, zero artificial coloration & nearfield crossfeed.
+    #[serde(default)]
+    pub studio_master_mode: bool,
+    /// Selected built-in Headphone AutoEQ model ID, if any.
+    #[serde(default)]
+    pub headphone_model_id: Option<String>,
+
     /// 10-band Graphic EQ gains (31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz) in dB.
     pub graphic_eq_enabled: bool,
     pub graphic_gains_db: [f32; 10],
@@ -177,8 +212,21 @@ pub struct SoundProfile {
     pub limiter: LimiterConfig,
 }
 
+/// Summary of a built-in Headphone AutoEQ correction profile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeadphoneAutoEqSummary {
+    pub id: String,
+    pub brand: String,
+    pub model: String,
+    pub form_factor: String,
+    pub target: String,
+}
+
 /// Compiled parameter snapshot ready to push directly into Android's `DynamicsProcessing`
 /// and `AudioEffect` APIs with zero math on the JVM side.
+///
+/// Uses a unified 31-band Pre-EQ (<= 32 bands for full Android 15/16 AIDL compatibility
+/// and 2x faster Binder updates) + 4-band MBC + Limiter.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompiledAndroidEnginePlan {
     pub master_enabled: bool,
@@ -198,11 +246,11 @@ pub struct CompiledAndroidEnginePlan {
     pub virtualizer_per_mille: i16,
     /// PresetReverb preset ID (0 ..= 6).
     pub reverb_preset_id: i16,
-    /// 31 high-resolution Pre-EQ bands (cutoff Hz, gain dB) compiled from Graphic + Parametric EQ.
+    /// 31 high-resolution unified EQ bands (cutoff Hz, gain dB) combining ALL EQ & vocal/instrumental shapers.
     pub pre_eq_bands: Vec<CompiledEqBand>,
-    /// 10 Post-EQ bands compiled from Sound Mode signature + Quick Tone + Speaker Protection.
+    /// Optional 10-band summary for fallback equalizers.
     pub post_eq_bands: Vec<CompiledEqBand>,
-    /// 4 Multi-Band Compressor bands (with Volume Leveler adjustments baked in).
+    /// 4 Multi-Band Compressor bands (with Volume Leveler, Vocal Focus & Night Mode baked in).
     pub mbc_enabled: bool,
     pub mbc_bands: Vec<MbcBandConfig>,
     /// Final safety limiter.

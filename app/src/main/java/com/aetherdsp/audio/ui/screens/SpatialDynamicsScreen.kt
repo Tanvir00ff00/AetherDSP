@@ -33,8 +33,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Pro Spatial Audio, Analog Harmonics, Channel Balance, 4-Band Multi-Band Compressor,
- * and Soft-Knee Safety Limiter screen.
+ * Pro Spatial Audio, De-Harshness Smoother, Analog Harmonics, Channel Balance,
+ * 4-Band Multi-Band Compressor, and Soft-Knee Safety Limiter screen.
  */
 @Composable
 fun SpatialDynamicsScreen(
@@ -114,11 +114,11 @@ fun SpatialDynamicsScreen(
             }
         }
 
-        // 2. Bass Power, Analog Warmth & L/R Balance
+        // 2. Bass Power, De-Harshness, Warmth & Balance
         item {
             SectionCard(
-                title = "Bass Engine, Warmth & Balance",
-                subtitle = "Psychoacoustic sub-bass punch, analog tube saturation & channel pan"
+                title = "Bass Engine, De-Harshness & Warmth",
+                subtitle = "Psychoacoustic bass, sibilance tamer, tube warmth & L/R channel balance"
             ) {
                 StudioSlider(
                     label = "Hardware Bass Boost",
@@ -138,6 +138,16 @@ fun SpatialDynamicsScreen(
                     accentColor = AetherColors.Amber,
                     enabled = profile.masterEnabled,
                     onValueChange = { v -> onUpdateProfile { it.copy(subBassExciter = v) } }
+                )
+                StudioSlider(
+                    label = "De-Esser / Harshness Smoother",
+                    subtitle = "Tames piercing 5.5–8.5 kHz 'S'/'T' sharpness on bright earbuds",
+                    valueText = "${(profile.deHarshness * 100f).roundToInt()}%",
+                    value = profile.deHarshness,
+                    valueRange = 0f..1f,
+                    accentColor = AetherColors.Emerald,
+                    enabled = profile.masterEnabled,
+                    onValueChange = { v -> onUpdateProfile { it.copy(deHarshness = v) } }
                 )
                 StudioSlider(
                     label = "Analog Tube Warmth",

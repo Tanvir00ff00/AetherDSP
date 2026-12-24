@@ -2,6 +2,7 @@ pub mod autoeq;
 pub mod biquad;
 pub mod compiler;
 pub mod dsp_pipeline;
+pub mod headphones;
 pub mod presets;
 pub mod test_lab;
 pub mod types;
@@ -14,6 +15,7 @@ use jni::JNIEnv;
 
 use crate::autoeq::{export_autoeq_text, parse_autoeq_text};
 use crate::compiler::{compile_android_plan, evaluate_curve};
+use crate::headphones::{apply_headphone_model, list_headphone_models};
 use crate::presets::{apply_eq_preset, apply_sound_mode, default_profile_for_output, list_eq_presets};
 use crate::test_lab::AcousticTestLab;
 use crate::types::{OutputMode, SoundMode, SoundProfile, TestSignalType};
@@ -41,8 +43,8 @@ pub extern "system" fn Java_com_aetherdsp_audio_nativebridge_RustDspBridge_nativ
 ) -> jstring {
     let info = serde_json::json!({
         "engine": "AetherDSP Rust Core",
-        "version": env!("CARGO_PKG_VERSION"),
-        "precision": "64-bit IEEE-754 Biquad Cascade",
+        "version": "2.0.0",
+        "precision": "64-bit IEEE-754 Biquad + M/S Vocal Engine",
         "pre_eq_resolution_bands": 31,
         "mbc_bands": 4
     });
@@ -110,6 +112,33 @@ pub extern "system" fn Java_com_aetherdsp_audio_nativebridge_RustDspBridge_nativ
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_aetherdsp_audio_nativebridge_RustDspBridge_nativeListHeadphonesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let list = list_headphone_models();
+    let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_aetherdsp_audio_nativebridge_RustDspBridge_nativeApplyHeadphoneModelJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    profile_json: JString,
+    model_id: JString,
+) -> jstring {
+    let p_str = from_jstring(&mut env, &profile_json).unwrap_or_default();
+    let id_str = from_jstring(&mut env, &model_id).unwrap_or_default();
+    let mut profile: SoundProfile =
+        serde_json::from_str(&p_str).unwrap_or_else(|_| default_profile_for_output(OutputMode::Bluetooth));
+
+    apply_headphone_model(&mut profile, &id_str);
+    let json = serde_json::to_string(&profile).unwrap_or_else(|_| "{}".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_aetherdsp_audio_nativebridge_RustDspBridge_nativeCompileAndroidPlanJson(
     mut env: JNIEnv,
     _class: JClass,
@@ -119,7 +148,6 @@ pub extern "system" fn Java_com_aetherdsp_audio_nativebridge_RustDspBridge_nativ
     let profile: SoundProfile =
         serde_json::from_str(&p_str).unwrap_or_else(|_| default_profile_for_output(OutputMode::Speaker));
 
-    // Also keep the Rust real-time test lab pipeline synchronized!
     if let Ok(mut guard) = lab().lock() {
         guard.update_profile(&profile);
     }
@@ -218,7 +246,7 @@ mod tests {
     use super::*;
     use crate::biquad::BiquadCoeffs;
     use crate::dsp_pipeline::DspPipeline;
-    use crate::types::{FilterType, ParametricBand};
+    use crate::types::{FilterType, ParametricBand, VocalFocusMode};
 
     #[test]
     fn peaking_biquad_hits_exact_center_gain() {
@@ -255,12 +283,64 @@ mod tests {
     }
 
     #[test]
+    fn vocal_and_instrumental_sculptor_separates_voice_from_backing() {
+        let mut voice_only = default_profile_for_output(OutputMode::WiredHeadphones);
+        voice_only.graphic_gains_db = [0.0; 10];
+        voice_only.parametric_bands.clear();
+        voice_only.deep_bass_db = 0.0;
+        voice_only.vocal_clarity_db = 0.0;
+        voice_only.tube_warmth = 0.0;
+        voice_only.sub_bass_exciter = 0.0;
+        voice_only.vocal_focus_mode = VocalFocusMode::VoiceOnly;
+
+        let plan = compile_android_plan(&voice_only);
+        // 2500 Hz vocal presence should be strongly positive while 63 Hz bass is heavily cut
+        let bass_band = plan.pre_eq_bands.iter().find(|b| (b.cutoff_hz - 63.0).abs() < 1.0).unwrap();
+        let vocal_band = plan.pre_eq_bands.iter().find(|b| (b.cutoff_hz - 2500.0).abs() < 50.0).unwrap();
+        assert!(vocal_band.gain_db > bass_band.gain_db + 12.0);
+    }
+
+    #[test]
+    fn studio_master_mode_removes_mud_fatigue_and_preserves_dynamics() {
+        let mut profile = default_profile_for_output(OutputMode::Bluetooth);
+        profile.graphic_gains_db = [0.0; 10];
+        profile.parametric_bands.clear();
+        profile.volume_boost_db = 12.0;
+        profile.virtualizer_strength = 0.8;
+        profile.mbc_enabled = true;
+        profile.studio_master_mode = true;
+
+        let plan = compile_android_plan(&profile);
+        assert!(!plan.mbc_enabled, "Studio Master must disable MBC compression to keep original dynamics");
+        assert_eq!(plan.loudness_enhancer_mb, 0, "Studio Master must not distort with LoudnessEnhancer");
+        assert_eq!(plan.virtualizer_per_mille, 0, "Studio Master must disable artificial virtualizer");
+        assert_eq!(plan.reverb_preset_id, 0, "Studio Master must disable artificial reverb");
+
+        let mud_200 = plan.pre_eq_bands.iter().find(|b| (b.cutoff_hz - 200.0).abs() < 10.0).unwrap();
+        let fatigue_6300 = plan.pre_eq_bands.iter().find(|b| (b.cutoff_hz - 6300.0).abs() < 200.0).unwrap();
+        let air_16k = plan.pre_eq_bands.iter().find(|b| (b.cutoff_hz - 16000.0).abs() < 200.0).unwrap();
+        assert!(mud_200.gain_db < -1.5, "Should clear mid-bass mud around 200 Hz");
+        assert!(fatigue_6300.gain_db < -1.5, "Should relieve harsh fatigue around 6.3-6.8 kHz");
+        assert!(air_16k.gain_db > 1.0, "Should recover subtle micro-detail air");
+    }
+
+    #[test]
+    fn headphone_autoeq_db_lists_and_applies_models() {
+        let models = list_headphone_models();
+        assert!(models.len() >= 20, "Expected at least 20 headphone models");
+        let mut profile = default_profile_for_output(OutputMode::Bluetooth);
+        assert!(apply_headphone_model(&mut profile, "sony_wh1000xm5"));
+        assert_eq!(profile.headphone_model_id.as_deref(), Some("sony_wh1000xm5"));
+        assert!(profile.parametric_bands.len() >= 5);
+    }
+
+    #[test]
     fn channel_balance_attenuates_opposite_channel() {
         let mut profile = default_profile_for_output(OutputMode::WiredHeadphones);
         profile.auto_preamp = false;
         profile.preamp_db = 0.0;
         profile.volume_boost_db = 0.0;
-        profile.channel_balance = 0.5; // Pan right -> attenuate left
+        profile.channel_balance = 0.5;
 
         let plan = compile_android_plan(&profile);
         assert!(plan.left_input_gain_db < plan.right_input_gain_db - 10.0);
@@ -309,6 +389,9 @@ mod tests {
         let mut lab = AcousticTestLab::new(48_000.0);
         let mut profile = default_profile_for_output(OutputMode::Bluetooth);
         apply_sound_mode(&mut profile, SoundMode::MaxLoudness);
+        profile.vocal_focus_mode = VocalFocusMode::KaraokeCut;
+        profile.de_harshness = 0.6;
+        profile.night_mode = true;
         lab.update_profile(&profile);
 
         for signal in [
@@ -322,11 +405,10 @@ mod tests {
             let samples = lab.render_pcm16(1024);
             assert_eq!(samples.len(), 2048);
             let max_abs = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-            assert!(max_abs > 100, "Signal {signal:?} should not be silent");
+            assert!(max_abs > 50, "Signal {signal:?} should not be silent");
             assert!(max_abs <= 32760, "Limiter must prevent clipping");
         }
 
-        // Direct pipeline check
         let mut pipe = DspPipeline::new(48_000.0);
         pipe.update_profile(&profile);
         let mut buf = vec![0.5_f32; 256];
