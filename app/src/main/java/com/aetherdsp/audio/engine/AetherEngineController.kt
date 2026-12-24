@@ -1,6 +1,16 @@
 package com.aetherdsp.audio.engine
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.media.audiofx.AudioEffect
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import com.aetherdsp.audio.nativebridge.AutoEqImportResult
 import com.aetherdsp.audio.nativebridge.CompiledAndroidEnginePlan
 import com.aetherdsp.audio.nativebridge.CurveAnalysis
@@ -21,6 +31,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Application-scoped controller coordinating:
+ * - Dynamic RECEIVER_EXPORTED registration for system-wide audio sessions (YouTube Music, Spotify, etc.)
+ * - Real-time media playback monitoring via [AudioManager.AudioPlaybackCallback]
  * - Real-time hardware output routing ([AudioDeviceMonitor])
  * - Native 64-bit Rust DSP compilation & curve synthesis ([RustDspBridge])
  * - System-wide Android audio effect application ([SystemAudioEffectChain])
@@ -29,6 +41,8 @@ import kotlinx.coroutines.launch
  */
 class AetherEngineController(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     val deviceMonitor = AudioDeviceMonitor(appContext)
     val repository = ProfileRepository(appContext)
@@ -62,15 +76,83 @@ class AetherEngineController(private val appContext: Context) {
 
     private var started = false
 
+    /**
+     * Dynamically registered broadcast receiver — required on Android 8+ (API 26+) so implicit
+     * broadcasts from YouTube Music, Spotify, VLC, Poweramp, etc. are actually delivered.
+     */
+    private val dynamicSessionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
+                    val sessionId = intent.getIntExtra(
+                        AudioEffect.EXTRA_AUDIO_SESSION,
+                        AudioEffect.ERROR_BAD_VALUE
+                    )
+                    val pkg = intent.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME) ?: "Media App"
+                    if (sessionId > 0) {
+                        onAppSessionOpened(sessionId, pkg)
+                    }
+                }
+
+                AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
+                    val sessionId = intent.getIntExtra(
+                        AudioEffect.EXTRA_AUDIO_SESSION,
+                        AudioEffect.ERROR_BAD_VALUE
+                    )
+                    if (sessionId > 0) {
+                        onAppSessionClosed(sessionId)
+                    }
+                }
+            }
+        }
+    }
+
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            val playing = configs.orEmpty().any { cfg ->
+                val usage = cfg.audioAttributes.usage
+                usage == AudioAttributes.USAGE_MEDIA ||
+                    usage == AudioAttributes.USAGE_GAME ||
+                    usage == AudioAttributes.USAGE_UNKNOWN
+            }
+            effectChain.setMediaPlaying(playing)
+        }
+    }
+
     fun start() {
         if (started) return
         started = true
+
+        // 1. Dynamically register audio session listener with RECEIVER_EXPORTED
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
+                addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
+            }
+            ContextCompat.registerReceiver(
+                appContext,
+                dynamicSessionReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+
+        // 2. Monitor active media playback so effects refresh when songs begin
+        runCatching {
+            audioManager.registerAudioPlaybackCallback(playbackCallback, mainHandler)
+            val initialPlaying = audioManager.activePlaybackConfigurations.any { cfg ->
+                cfg.audioAttributes.usage == AudioAttributes.USAGE_MEDIA ||
+                    cfg.audioAttributes.usage == AudioAttributes.USAGE_GAME
+            }
+            effectChain.setMediaPlaying(initialPlaying)
+        }
 
         deviceMonitor.start()
         val s = _settings.value
         effectChain.configureModes(
             globalMix = s.globalMixEnabled,
-            sessionTracking = s.sessionTrackingEnabled
+            sessionTracking = s.sessionTrackingEnabled,
+            legacyMode = s.legacyEqMode
         )
         pushProfileToEngine(_activeProfile.value, persist = false)
 
@@ -151,13 +233,19 @@ class AetherEngineController(private val appContext: Context) {
         deviceMonitor.setManualOverride(mode)
     }
 
+    fun reattachEngine() {
+        effectChain.reattachAll()
+        pushProfileToEngine(_activeProfile.value, persist = false)
+    }
+
     fun updateSettings(transform: (EngineSettings) -> EngineSettings) {
         val next = transform(_settings.value)
         _settings.value = next
         repository.saveSettings(next)
         effectChain.configureModes(
             globalMix = next.globalMixEnabled,
-            sessionTracking = next.sessionTrackingEnabled
+            sessionTracking = next.sessionTrackingEnabled,
+            legacyMode = next.legacyEqMode
         )
         if (next.keepForegroundServiceAlive) {
             AetherForegroundService.startOrUpdate(appContext)
@@ -192,6 +280,9 @@ class AetherEngineController(private val appContext: Context) {
 
     fun onAppSessionOpened(sessionId: Int, packageName: String) {
         effectChain.onAppSessionOpened(sessionId, packageName)
+        if (_settings.value.keepForegroundServiceAlive) {
+            AetherForegroundService.notifyStateChanged(appContext)
+        }
     }
 
     fun onAppSessionClosed(sessionId: Int) {

@@ -76,6 +76,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectManualOutputMode(mode: OutputMode?) = engine.selectManualOutputMode(mode)
 
+    fun reattachEngine() = engine.reattachEngine()
+
     fun updateSettings(transform: (EngineSettings) -> EngineSettings) =
         engine.updateSettings(transform)
 

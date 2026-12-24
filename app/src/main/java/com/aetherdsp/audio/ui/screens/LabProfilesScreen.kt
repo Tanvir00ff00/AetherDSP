@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -70,6 +69,7 @@ fun LabProfilesScreen(
     onSelectManualMode: (OutputMode?) -> Unit,
     onResetProfile: () -> Unit,
     onUpdateSettings: ((EngineSettings) -> EngineSettings) -> Unit,
+    onReattachEngine: () -> Unit,
     onToggleTestLab: () -> Unit,
     onSelectTestSignal: (TestSignalType) -> Unit,
     onSetTestLabBypass: (Boolean) -> Unit,
@@ -305,7 +305,18 @@ fun LabProfilesScreen(
         item {
             SectionCard(
                 title = "System-Wide Audio Engine",
-                subtitle = "Controls how AetherDSP attaches to music, YouTube, browser & game apps"
+                subtitle = "Controls how AetherDSP attaches to YouTube Music, Spotify, Chrome & games",
+                trailing = {
+                    OutlinedButton(
+                        onClick = onReattachEngine,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Re-hook", fontSize = 11.sp)
+                    }
+                }
             ) {
                 SettingToggleRow(
                     title = "Global Output Mix (Session 0)",
@@ -318,7 +329,7 @@ fun LabProfilesScreen(
                 )
                 SettingToggleRow(
                     title = "Per-App Media Session Tracking",
-                    subtitle = "Automatically hooks Spotify, YouTube Music, VLC & Poweramp sessions",
+                    subtitle = "Hooks YouTube Music, Spotify, VLC & Poweramp directly via dynamic receiver",
                     checked = settings.sessionTrackingEnabled,
                     accentColor = AetherColors.Emerald,
                     onCheckedChange = { checked ->
@@ -326,10 +337,19 @@ fun LabProfilesScreen(
                     }
                 )
                 SettingToggleRow(
+                    title = "Classic Global EQ Compatibility Mode",
+                    subtitle = "Use universal Android Equalizer + Loudness + Bass + 3D if your phone ignores DynamicsProcessing on Session 0",
+                    checked = settings.legacyEqMode,
+                    accentColor = AetherColors.Amber,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(legacyEqMode = checked) }
+                    }
+                )
+                SettingToggleRow(
                     title = "Keep Background Engine Alive",
                     subtitle = "Runs lightweight foreground service so Android never kills tuning",
                     checked = settings.keepForegroundServiceAlive,
-                    accentColor = AetherColors.Amber,
+                    accentColor = AetherColors.Cyan,
                     onCheckedChange = { checked ->
                         onUpdateSettings { it.copy(keepForegroundServiceAlive = checked) }
                     }
@@ -377,16 +397,30 @@ fun LabProfilesScreen(
                         color = AetherColors.TextSecondary,
                         fontSize = 11.5.sp
                     )
+                    Text(
+                        text = "Global Mix: ${if (runtimeStatus.globalHasControl) "Active & In Control" else if (runtimeStatus.globalMixAttached) "Attached (No Control / OEM Override)" else "Off"} • Media Playing: ${if (runtimeStatus.isMediaPlaying) "Yes" else "No"}",
+                        color = if (runtimeStatus.globalHasControl) AetherColors.Emerald else AetherColors.Amber,
+                        fontSize = 11.sp
+                    )
                     val sessionSummary = if (runtimeStatus.activeSessions.isEmpty()) {
-                        "No separate app sessions yet"
+                        "None yet (pause & resume YouTube Music or open Equalizer from YT Music Settings)"
                     } else {
-                        runtimeStatus.activeSessions.joinToString { "${it.packageName} (#${it.sessionId})" }
+                        runtimeStatus.activeSessions.joinToString {
+                            "${it.friendlyName} (#${it.sessionId}, ${it.backendLabel}, ctrl=${if (it.hasControl) "OK" else "LOST"})"
+                        }
                     }
                     Text(
-                        text = "Tracked Apps: $sessionSummary",
+                        text = "Hooked App Sessions: $sessionSummary",
                         color = AetherColors.TextMuted,
                         fontSize = 11.sp
                     )
+                    runtimeStatus.warningDetail?.let { warn ->
+                        Text(
+                            text = "Diagnostic: $warn",
+                            color = AetherColors.Amber,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }

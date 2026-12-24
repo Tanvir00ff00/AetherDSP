@@ -8,6 +8,7 @@ import com.aetherdsp.audio.nativebridge.SoundProfile
 data class EngineSettings(
     val globalMixEnabled: Boolean = true,
     val sessionTrackingEnabled: Boolean = true,
+    val legacyEqMode: Boolean = false,
     val autoSwitchPerDevice: Boolean = true,
     val keepForegroundServiceAlive: Boolean = true,
     val startOnBoot: Boolean = false
@@ -23,6 +24,7 @@ class ProfileRepository(context: Context) {
         return EngineSettings(
             globalMixEnabled = prefs.getBoolean("set_global_mix", true),
             sessionTrackingEnabled = prefs.getBoolean("set_session_tracking", true),
+            legacyEqMode = prefs.getBoolean("set_legacy_eq_mode", false),
             autoSwitchPerDevice = prefs.getBoolean("set_auto_switch", true),
             keepForegroundServiceAlive = prefs.getBoolean("set_keep_alive", true),
             startOnBoot = prefs.getBoolean("set_boot", false)
@@ -33,6 +35,7 @@ class ProfileRepository(context: Context) {
         prefs.edit()
             .putBoolean("set_global_mix", settings.globalMixEnabled)
             .putBoolean("set_session_tracking", settings.sessionTrackingEnabled)
+            .putBoolean("set_legacy_eq_mode", settings.legacyEqMode)
             .putBoolean("set_auto_switch", settings.autoSwitchPerDevice)
             .putBoolean("set_keep_alive", settings.keepForegroundServiceAlive)
             .putBoolean("set_boot", settings.startOnBoot)

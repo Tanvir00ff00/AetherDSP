@@ -1,7 +1,9 @@
 package com.aetherdsp.audio
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -69,6 +71,7 @@ class MainActivity : ComponentActivity() {
         requestRuntimePermissionsIfNeeded()
 
         val engine = (application as AetherApp).engine
+        handleIncomingAudioSessionIntent(intent)
         if (engine.settings.value.keepForegroundServiceAlive) {
             AetherForegroundService.startOrUpdate(this)
         }
@@ -77,6 +80,30 @@ class MainActivity : ComponentActivity() {
             AetherTheme {
                 AetherDspRootScreen()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingAudioSessionIntent(intent)
+    }
+
+    /**
+     * When launched from YouTube Music / Spotify -> Settings -> Equalizer, Android passes
+     * EXTRA_AUDIO_SESSION and EXTRA_PACKAGE_NAME. Hook it immediately!
+     */
+    private fun handleIncomingAudioSessionIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val sessionId = incoming.getIntExtra(
+            AudioEffect.EXTRA_AUDIO_SESSION,
+            AudioEffect.ERROR_BAD_VALUE
+        )
+        if (sessionId > 0) {
+            val pkg = incoming.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)
+                ?: callingPackage
+                ?: "Connected Music Player"
+            (application as AetherApp).engine.onAppSessionOpened(sessionId, pkg)
         }
     }
 
@@ -194,11 +221,24 @@ private fun AetherDspRootScreen(vm: MainViewModel = viewModel()) {
                         profile = profile,
                         curve = curve,
                         plan = plan,
+                        runtimeStatus = runtimeStatus,
+                        legacyEqMode = settings.legacyEqMode,
                         onSelectSoundMode = { mode ->
                             vm.applySoundMode(mode)
                             showMessage("${mode.displayName} mode active")
                         },
-                        onUpdateProfile = { transform -> vm.updateProfile(true, transform) }
+                        onUpdateProfile = { transform -> vm.updateProfile(true, transform) },
+                        onReattachEngine = {
+                            vm.reattachEngine()
+                            showMessage("Audio engine refreshed at max priority")
+                        },
+                        onToggleLegacyMode = { enabled ->
+                            vm.updateSettings { it.copy(legacyEqMode = enabled) }
+                            showMessage(
+                                if (enabled) "Switched to Classic Global EQ Compatibility Mode"
+                                else "Switched to Pro 31-Band DynamicsProcessing Mode"
+                            )
+                        }
                     )
 
                     1 -> EqualizerScreen(
@@ -232,6 +272,10 @@ private fun AetherDspRootScreen(vm: MainViewModel = viewModel()) {
                         onSelectManualMode = vm::selectManualOutputMode,
                         onResetProfile = vm::resetCurrentProfile,
                         onUpdateSettings = vm::updateSettings,
+                        onReattachEngine = {
+                            vm.reattachEngine()
+                            showMessage("Audio engine re-hooked")
+                        },
                         onToggleTestLab = vm::toggleTestLabPlayback,
                         onSelectTestSignal = vm::selectTestSignal,
                         onSetTestLabBypass = vm::setTestLabBypass,
