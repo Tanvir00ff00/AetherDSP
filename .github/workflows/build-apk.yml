@@ -1,0 +1,109 @@
+name: Auto Build Latest APK
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build Rust DSP Core & Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust-core/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run Rust DSP core unit tests
+        working-directory: rust-core
+        run: cargo test --verbose
+
+      - name: Cross-compile native Rust libraries for Android ABIs
+        run: |
+          chmod +x scripts/build-rust-android.sh
+          ./scripts/build-rust-android.sh
+
+      - name: Setup Gradle & cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android unit tests & assemble APKs
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease
+
+      - name: Prepare versioned APK files
+        run: |
+          mkdir -p dist
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/AetherDSP-latest.apk
+          fi
+          cp app/build/outputs/apk/debug/app-debug.apk dist/AetherDSP-latest-debug.apk
+          ls -lh dist/
+
+      - name: Upload APK build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AetherDSP-APK-${{ github.run_number }}
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Publish rolling 'latest' GitHub Release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Automated latest build from commit \`${SHORT_SHA}\` (Run #${GITHUB_RUN_NUMBER}).
+
+          ### Download & Install (Android 9+)
+          - **\`AetherDSP-latest.apk\`** *(Recommended)* — Compact (~4 MB), R8-optimized release build with native 64-bit Rust DSP libraries (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`), ready to install directly on your phone.
+          - **\`AetherDSP-latest-debug.apk\`** — Unminified debug build for development and logcat debugging."
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "AetherDSP Latest Build (#${GITHUB_RUN_NUMBER})" \
+              --notes "$NOTES" \
+              --target main
+            gh release upload latest dist/*.apk --clobber
+          else
+            gh release create latest dist/*.apk \
+              --title "AetherDSP Latest Build (#${GITHUB_RUN_NUMBER})" \
+              --notes "$NOTES" \
+              --target main \
+              --latest
+          fi
